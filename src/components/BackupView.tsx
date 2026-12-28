@@ -127,7 +127,7 @@ export const BackupView: React.FC = () => {
           <h1 className="text-xl font-semibold tracking-tight">Backups & Integridade</h1>
           <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
             Auditoria de sincronização com {storageLabel} e pacotes offline verificáveis{' '}
-            <span className="font-mono-tech">.myvalt</span>.
+            <span className="font-mono-tech">.myvault</span>.
           </p>
         </div>
 
@@ -210,7 +210,7 @@ export const BackupView: React.FC = () => {
                 border: '1px solid var(--border-subtle)',
               }}
             >
-              <div style={{ color: 'var(--text-muted)' }}>Último backup local (.myvalt)</div>
+              <div style={{ color: 'var(--text-muted)' }}>Último backup local (.myvault)</div>
               <div className="font-semibold mt-1">{formatDateTime(lastBackupAt ?? undefined)}</div>
             </div>
             <div
@@ -317,7 +317,7 @@ export const BackupView: React.FC = () => {
           )}
         </section>
 
-        {/* Export / Import .myvalt Local Encrypted Backup */}
+        {/* Export / Import .myvault Local Encrypted Backup */}
         <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="vault-card rounded-2xl p-5 flex flex-col justify-between">
             <div>
@@ -331,7 +331,7 @@ export const BackupView: React.FC = () => {
                 <div>
                   <h2 className="text-sm font-semibold">Exportar Backup Criptografado</h2>
                   <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    Pacote único <span className="font-mono-tech">.myvalt</span> com SHA-256
+                    Pacote único <span className="font-mono-tech">.myvault</span> com SHA-256
                   </p>
                 </div>
               </div>
@@ -357,7 +357,7 @@ export const BackupView: React.FC = () => {
             </div>
 
             <button
-              id="export-myvalt-backup-btn"
+              id="export-myvault-backup-btn"
               type="button"
               disabled={exporting}
               onClick={() => void handleExport()}
@@ -368,7 +368,7 @@ export const BackupView: React.FC = () => {
               }}
             >
               <Download className="w-4 h-4" />
-              {exporting ? 'Gerando pacote .myvalt...' : 'Exportar Backup .myvalt'}
+              {exporting ? 'Gerando pacote .myvault...' : 'Exportar Backup .myvault'}
             </button>
           </div>
 
@@ -382,14 +382,14 @@ export const BackupView: React.FC = () => {
                   <Upload className="w-4 h-4" style={{ color: 'var(--text-primary)' }} />
                 </div>
                 <div>
-                  <h2 className="text-sm font-semibold">Importar Backup .myvalt</h2>
+                  <h2 className="text-sm font-semibold">Importar Backup .myvault</h2>
                   <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                     Verificação criptográfica antes da restauração
                   </p>
                 </div>
               </div>
               <p className="text-xs leading-relaxed mb-4" style={{ color: 'var(--text-secondary)' }}>
-                Valida a assinatura <span className="font-mono-tech">MYVALT01</span>, o SHA-256
+                Valida a assinatura <span className="font-mono-tech">MYVAULT1</span>, o SHA-256
                 global do pacote e o checksum individual de cada blob antes de restaurar no
                 armazenamento conectado.
               </p>
@@ -399,12 +399,12 @@ export const BackupView: React.FC = () => {
               <input
                 ref={importInputRef}
                 type="file"
-                accept=".myvalt,application/octet-stream"
+                accept=".myvault,application/octet-stream"
                 onChange={handleImport}
                 className="hidden"
               />
               <button
-                id="import-myvalt-backup-btn"
+                id="import-myvault-backup-btn"
                 type="button"
                 disabled={importing}
                 onClick={() => importInputRef.current?.click()}
@@ -416,7 +416,7 @@ export const BackupView: React.FC = () => {
                 }}
               >
                 <Upload className="w-4 h-4" />
-                {importing ? 'Verificando SHA-256 e restaurando...' : 'Selecionar arquivo .myvalt'}
+                {importing ? 'Verificando SHA-256 e restaurando...' : 'Selecionar arquivo .myvault'}
               </button>
             </div>
           </div>

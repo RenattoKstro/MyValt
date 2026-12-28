@@ -1,5 +1,5 @@
 /**
- * Motor Principal do Cofre MyValt (`VaultEngine`).
+ * Motor Principal do Cofre MyVault (`VaultEngine`).
  *
  * Coordena criptografia (`KeyManager` + `cryptoService`), armazenamento opaco
  * (`VaultStorageAdapter`), cache LRU em RAM (`DecryptedMemoryCache`), miniaturas
@@ -39,8 +39,8 @@ import {
 import { DecryptedMemoryCache } from './memoryCache';
 import { generateThumbnailForFile } from './thumbnailService';
 
-export const HEADER_FILE_NAME = 'myvalt.header.json';
-export const MANIFEST_FILE_NAME = 'myvalt.manifest.enc';
+export const HEADER_FILE_NAME = 'myvault.header.json';
+export const MANIFEST_FILE_NAME = 'myvault.manifest.enc';
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -105,7 +105,7 @@ export class VaultEngine {
     const raw = await this.adapter.readFile(HEADER_FILE_NAME);
     if (!raw) return null;
     const parsed = JSON.parse(textDecoder.decode(raw)) as VaultHeader;
-    if (parsed.magic !== 'MYVALT_HEADER') {
+    if (parsed.magic !== 'MYVAULT_HEADER') {
       throw new Error('Arquivo de cabeçalho do cofre corrompido ou incompatível.');
     }
     this.header = parsed;
@@ -1127,7 +1127,7 @@ export class VaultEngine {
   }
 
   // ---------------------------------------------------------------------------
-  // Integridade, Arquivos Órfãos e Backup Local `.myvalt`
+  // Integridade, Arquivos Órfãos e Backup Local `.myvault`
   // ---------------------------------------------------------------------------
 
   public async checkIntegrity(): Promise<IntegrityReport> {
@@ -1189,7 +1189,7 @@ export class VaultEngine {
   }
 
   /**
-   * Exporta um Backup Local Criptografado (`.myvalt`) contendo o cabeçalho, manifesto
+   * Exporta um Backup Local Criptografado (`.myvault`) contendo o cabeçalho, manifesto
    * criptografado e todos os blobs/miniaturas criptografados com verificação SHA-256.
    */
   public async exportBackup(
@@ -1234,12 +1234,12 @@ export class VaultEngine {
     const stamp = new Date().toISOString().slice(0, 10);
     return {
       ...pkg,
-      fileName: `myvalt-backup-${stamp}.myvalt`,
+      fileName: `myvault-backup-${stamp}.myvault`,
     };
   }
 
   /**
-   * Importa um arquivo `.myvalt`, validando integralmente o SHA-256 de todos os blobs
+   * Importa um arquivo `.myvault`, validando integralmente o SHA-256 de todos os blobs
    * antes de restaurá-los no armazenamento atual.
    */
   public async importBackup(

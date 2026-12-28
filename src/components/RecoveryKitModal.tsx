@@ -12,7 +12,7 @@ export const RecoveryKitModal: React.FC = () => {
   const buildKitText = () =>
     [
       '============================================================',
-      '               MYVALT — RECOVERY KIT OFICIAL',
+      '               MYVAULT — RECOVERY KIT OFICIAL',
       '============================================================',
       `Data de emissão : ${new Date().toISOString()}`,
       `Vault ID        : ${vaultHeader?.vaultId ?? '—'}`,
@@ -23,7 +23,7 @@ export const RecoveryKitModal: React.FC = () => {
       pendingRecoveryKey,
       '',
       'AVISO ZERO-KNOWLEDGE:',
-      'O MyValt não possui servidor nem pode redefinir sua senha.',
+      'O MyVault não possui servidor nem pode redefinir sua senha.',
       'Se você esquecer sua Master Password, esta chave é a ÚNICA forma',
       'de recuperar acesso aos seus arquivos criptografados.',
       '============================================================',
@@ -40,7 +40,7 @@ export const RecoveryKitModal: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `MyValt-Recovery-Kit-${(vaultHeader?.vaultId ?? 'vault').slice(0, 8)}.txt`;
+    a.download = `MyVault-Recovery-Kit-${(vaultHeader?.vaultId ?? 'vault').slice(0, 8)}.txt`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -52,7 +52,7 @@ export const RecoveryKitModal: React.FC = () => {
     if (!win) return;
     win.document.write(`
       <html>
-        <head><title>MyValt Recovery Kit</title></head>
+        <head><title>MyVault Recovery Kit</title></head>
         <body style="font-family: ui-monospace, monospace; padding: 36px; color: #0f172a;">
           <pre style="white-space: pre-wrap; line-height: 1.6; font-size: 13px;">${buildKitText()}</pre>
         </body>
@@ -84,7 +84,7 @@ export const RecoveryKitModal: React.FC = () => {
               Salve seu Recovery Kit agora
             </h2>
             <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-              Esta chave de recuperação será exibida <strong>apenas uma vez</strong>. Como o MyValt
+              Esta chave de recuperação será exibida <strong>apenas uma vez</strong>. Como o MyVault
               é 100% zero-knowledge, sem ela e sem sua Master Password seus arquivos não podem ser
               descriptografados.
             </p>

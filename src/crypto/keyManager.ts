@@ -1,5 +1,5 @@
 /**
- * Gerenciador de Chaves em Memória (KeyManager) do MyValt.
+ * Gerenciador de Chaves em Memória (KeyManager) do MyVault.
  *
  * Responsabilidades:
  * - Manter a Master Vault Key (MVK) exclusivamente em memória RAM enquanto o cofre está aberto.
@@ -25,13 +25,13 @@ import {
 } from './cryptoService';
 
 export const AAD = {
-  mvkPassword: (vaultId: string) => `myvalt:v1:mvk:password:${vaultId}`,
-  mvkRecovery: (vaultId: string) => `myvalt:v1:mvk:recovery:${vaultId}`,
-  manifest: (vaultId: string) => `myvalt:v1:manifest:${vaultId}`,
-  folderKey: (folderId: string) => `myvalt:v1:folder-key:${folderId}`,
-  folderItemMeta: (folderId: string, itemId: string) => `myvalt:v1:folder-meta:${folderId}:${itemId}`,
-  itemBlob: (itemId: string) => `myvalt:v1:blob:${itemId}`,
-  itemThumb: (itemId: string) => `myvalt:v1:thumb:${itemId}`,
+  mvkPassword: (vaultId: string) => `myvault:v1:mvk:password:${vaultId}`,
+  mvkRecovery: (vaultId: string) => `myvault:v1:mvk:recovery:${vaultId}`,
+  manifest: (vaultId: string) => `myvault:v1:manifest:${vaultId}`,
+  folderKey: (folderId: string) => `myvault:v1:folder-key:${folderId}`,
+  folderItemMeta: (folderId: string, itemId: string) => `myvault:v1:folder-meta:${folderId}:${itemId}`,
+  itemBlob: (itemId: string) => `myvault:v1:blob:${itemId}`,
+  itemThumb: (itemId: string) => `myvault:v1:thumb:${itemId}`,
 } as const;
 
 export interface CreatedVaultCryptoBundle {
@@ -130,7 +130,7 @@ export class KeyManager {
 
     const now = new Date().toISOString();
     const header: VaultHeader = {
-      magic: 'MYVALT_HEADER',
+      magic: 'MYVAULT_HEADER',
       version: 1,
       vaultId,
       createdAt: now,

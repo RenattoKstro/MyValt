@@ -239,7 +239,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           {!collapsed && (
             <div className="min-w-0">
-              <div className="font-semibold text-sm tracking-tight leading-tight">MyValt</div>
+              <div className="font-semibold text-sm tracking-tight leading-tight">MyVault</div>
               <div
                 className="text-[10px] truncate font-mono-tech"
                 style={{ color: 'var(--safe)' }}

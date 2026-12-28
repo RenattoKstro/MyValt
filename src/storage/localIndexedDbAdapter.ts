@@ -1,7 +1,7 @@
 /**
  * Adaptador de Armazenamento Local (IndexedDB) para modo offline/self-hosted.
  *
- * Permite experimentar e utilizar o MyValt imediatamente no navegador com a mesma
+ * Permite experimentar e utilizar o MyVault imediatamente no navegador com a mesma
  * criptografia AES-256-GCM zero-knowledge, sem depender de configuração prévia do Google Cloud.
  * Apenas blobs criptografados e o cabeçalho público são persistidos.
  */
@@ -14,7 +14,7 @@ import type {
 } from '../types/vault';
 import type { TransferOptions, VaultStorageAdapter } from './storageAdapter';
 
-const DB_NAME = 'myvalt_local_vault_v1';
+const DB_NAME = 'myvault_local_vault_v1';
 const DB_VERSION = 1;
 const STORE_NAME = 'encrypted_files';
 

@@ -15,7 +15,7 @@ function makeFile(name: string, content: string, type = 'text/plain'): File {
   return new File([content], name, { type });
 }
 
-describe('VaultEngine — Zero-Knowledge, Cofre Aninhado, Rotação com Rollback e Backup .myvalt', () => {
+describe('VaultEngine — Zero-Knowledge, Cofre Aninhado, Rotação com Rollback e Backup .myvault', () => {
   it('envia arquivos com zero vazamento de nomes ou conteúdo em texto puro no storage', async () => {
     const storage = new InMemoryStorageAdapter();
     const engine = new VaultEngine(storage);
@@ -142,7 +142,7 @@ describe('VaultEngine — Zero-Knowledge, Cofre Aninhado, Rotação com Rollback
     expect(finalIntegrity.healthy).toBe(true);
   });
 
-  it('exporta e importa Backup Local Criptografado (.myvalt) com verificação SHA-256 e detecta corrupção', async () => {
+  it('exporta e importa Backup Local Criptografado (.myvault) com verificação SHA-256 e detecta corrupção', async () => {
     const sourceStorage = new InMemoryStorageAdapter();
     const sourceEngine = new VaultEngine(sourceStorage);
 
@@ -157,7 +157,7 @@ describe('VaultEngine — Zero-Knowledge, Cofre Aninhado, Rotação com Rollback
     expect(exported.blobCount).toBe(1);
     expect(exported.payloadSha256).toHaveLength(64);
 
-    // Corrompe 1 byte do pacote .myvalt -> restauração deve falhar com BackupVerificationError
+    // Corrompe 1 byte do pacote .myvault -> restauração deve falhar com BackupVerificationError
     const corruptedPackage = new Uint8Array(exported.bytes);
     corruptedPackage[corruptedPackage.length - 1] ^= 0xff;
     const destStorageCorrupt = new InMemoryStorageAdapter();

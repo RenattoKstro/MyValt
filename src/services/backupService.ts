@@ -1,8 +1,8 @@
 /**
- * Gerenciador de Backups Locais Criptografados (`.myvalt`).
+ * Gerenciador de Backups Locais Criptografados (`.myvault`).
  *
- * Formato binário verificável `MYVALT01`:
- *   [0..7]          Magic ASCII "MYVALT01" (8 bytes)
+ * Formato binário verificável `MYVAULT1`:
+ *   [0..7]          Magic ASCII "MYVAULT1" (8 bytes)
  *   [8..11]         Tamanho em bytes do índice JSON (uint32 Big-Endian)
  *   [12..12+L-1]    Índice JSON UTF-8 contendo:
  *                     - formatVersion: 1
@@ -13,13 +13,13 @@
  *                     - payloadSha256: SHA-256 de todo o bloco binário concatenado
  *   [12+L..fim]     Bytes brutos concatenados de todos os blobs e miniaturas já criptografados.
  *
- * Nenhum dado em plaintext é gravado no arquivo `.myvalt`.
+ * Nenhum dado em plaintext é gravado no arquivo `.myvault`.
  */
 
 import { base64ToBytes, bytesToBase64, sha256Hex } from '../crypto/cryptoService';
 import type { VaultHeader } from '../types/vault';
 
-const BACKUP_MAGIC = new Uint8Array([0x4d, 0x59, 0x56, 0x41, 0x4c, 0x54, 0x30, 0x31]); // "MYVALT01"
+const BACKUP_MAGIC = new Uint8Array([0x4d, 0x59, 0x56, 0x41, 0x55, 0x4c, 0x54, 0x31]); // "MYVAULT1"
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -56,7 +56,7 @@ export class BackupVerificationError extends Error {
 
 /**
  * Empacota o cabeçalho, manifesto criptografado e todos os blobs criptografados em um
- * arquivo `.myvalt` único com checksums SHA-256 individuais e global.
+ * arquivo `.myvault` único com checksums SHA-256 individuais e global.
  */
 export async function createEncryptedBackupPackage(params: {
   header: VaultHeader;
@@ -89,7 +89,7 @@ export async function createEncryptedBackupPackage(params: {
     cursor += entry.data.byteLength;
   }
 
-  onProgress?.(blobs.length + 1, blobs.length + 1, 'Selando pacote .myvalt com SHA-256');
+  onProgress?.(blobs.length + 1, blobs.length + 1, 'Selando pacote .myvault com SHA-256');
   const payloadSha256 = await sha256Hex(payload);
 
   const indexMeta: BackupIndexMetadata = {
@@ -116,7 +116,7 @@ export async function createEncryptedBackupPackage(params: {
 }
 
 /**
- * Lê e valida integralmente um pacote `.myvalt`, verificando magic bytes,
+ * Lê e valida integralmente um pacote `.myvault`, verificando magic bytes,
  * checksum SHA-256 do payload completo e SHA-256 individual de cada blob.
  */
 export async function parseAndVerifyBackupPackage(
@@ -124,12 +124,12 @@ export async function parseAndVerifyBackupPackage(
   onProgress?: (current: number, total: number, label: string) => void
 ): Promise<ParsedBackupPackage> {
   if (packageBytes.byteLength < 16) {
-    throw new BackupVerificationError('Arquivo .myvalt truncado ou corrompido.');
+    throw new BackupVerificationError('Arquivo .myvault truncado ou corrompido.');
   }
 
   for (let i = 0; i < BACKUP_MAGIC.byteLength; i++) {
     if (packageBytes[i] !== BACKUP_MAGIC[i]) {
-      throw new BackupVerificationError('Assinatura MYVALT01 ausente — arquivo não é um backup válido.');
+      throw new BackupVerificationError('Assinatura MYVAULT1 ausente — arquivo não é um backup válido.');
     }
   }
 
@@ -138,7 +138,7 @@ export async function parseAndVerifyBackupPackage(
   const payloadStart = 12 + metaLength;
 
   if (metaLength === 0 || payloadStart > packageBytes.byteLength) {
-    throw new BackupVerificationError('Cabeçalho de metadados do pacote .myvalt está corrompido.');
+    throw new BackupVerificationError('Cabeçalho de metadados do pacote .myvault está corrompido.');
   }
 
   let metadata: BackupIndexMetadata;
@@ -146,18 +146,18 @@ export async function parseAndVerifyBackupPackage(
     const metaJson = textDecoder.decode(packageBytes.subarray(12, payloadStart));
     metadata = JSON.parse(metaJson) as BackupIndexMetadata;
   } catch {
-    throw new BackupVerificationError('Índice JSON do backup .myvalt inválido.');
+    throw new BackupVerificationError('Índice JSON do backup .myvault inválido.');
   }
 
-  if (metadata.formatVersion !== 1 || metadata.header?.magic !== 'MYVALT_HEADER') {
-    throw new BackupVerificationError('Versão ou estrutura de backup .myvalt não suportada.');
+  if (metadata.formatVersion !== 1 || metadata.header?.magic !== 'MYVAULT_HEADER') {
+    throw new BackupVerificationError('Versão ou estrutura de backup .myvault não suportada.');
   }
 
   const payloadSlice = packageBytes.subarray(payloadStart);
   const actualPayloadSha = await sha256Hex(payloadSlice);
   if (actualPayloadSha !== metadata.payloadSha256) {
     throw new BackupVerificationError(
-      'Checksum SHA-256 global divergente! O arquivo .myvalt foi alterado ou corrompido.'
+      'Checksum SHA-256 global divergente! O arquivo .myvault foi alterado ou corrompido.'
     );
   }
 

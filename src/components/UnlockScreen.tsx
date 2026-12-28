@@ -127,7 +127,7 @@ export const UnlockScreen: React.FC = () => {
         `Backup restaurado com integridade SHA-256 verificada (${res.restoredBlobs} blobs). Digite a Master Password do backup para desbloquear.`
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao importar backup .myvalt.');
+      setError(err instanceof Error ? err.message : 'Erro ao importar backup .myvault.');
     } finally {
       setBusy(false);
       e.target.value = '';
@@ -169,7 +169,7 @@ export const UnlockScreen: React.FC = () => {
               </div>
               <div>
                 <h1 className="text-lg font-semibold tracking-tight">
-                  {hasExistingVault ? 'Desbloquear MyValt' : 'Criar Cofre Zero-Knowledge'}
+                  {hasExistingVault ? 'Desbloquear MyVault' : 'Criar Cofre Zero-Knowledge'}
                 </h1>
                 <p className="text-xs mt-0.5 truncate max-w-[230px]" style={{ color: 'var(--text-muted)' }}>
                   {account?.email ?? storageLabel}
@@ -465,18 +465,18 @@ export const UnlockScreen: React.FC = () => {
             </form>
           )}
 
-          {/* Restore .myvalt backup option */}
+          {/* Restore .myvault backup option */}
           <div
             className="mt-6 pt-5 flex items-center justify-between gap-3"
             style={{ borderTop: '1px solid var(--border-subtle)' }}
           >
             <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Possui um backup <span className="font-mono-tech">.myvalt</span>?
+              Possui um backup <span className="font-mono-tech">.myvault</span>?
             </div>
             <input
               ref={backupInputRef}
               type="file"
-              accept=".myvalt,application/octet-stream"
+              accept=".myvault,application/octet-stream"
               onChange={handleBackupImport}
               className="hidden"
             />
@@ -492,7 +492,7 @@ export const UnlockScreen: React.FC = () => {
               }}
             >
               <Upload className="w-3.5 h-3.5" />
-              Importar .myvalt
+              Importar .myvault
             </button>
           </div>
         </div>

@@ -77,7 +77,7 @@ export const AuthScreen: React.FC = () => {
       <div className="min-h-full w-full vault-ambient flex items-center justify-center p-6">
         <div className="vault-glass-strong rounded-2xl px-7 py-6 flex flex-col items-center gap-3 text-center max-w-xs w-full">
           <Loader2 className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} />
-          <div className="text-sm font-semibold">Reconectando ao MyValt...</div>
+          <div className="text-sm font-semibold">Reconectando ao MyVault...</div>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
             Restaurando sua sessão de armazenamento com segurança.
           </p>
@@ -107,7 +107,7 @@ export const AuthScreen: React.FC = () => {
           </div>
           <div>
             <span className="font-semibold tracking-tight text-base block leading-tight">
-              MyValt
+              MyVault
             </span>
             <span
               className="text-[11px] font-mono-tech uppercase tracking-wider"
@@ -338,7 +338,7 @@ export const AuthScreen: React.FC = () => {
                             : '1px solid var(--border-subtle)',
                       }}
                     >
-                      <div className="text-xs font-semibold">MyValt_Vault</div>
+                      <div className="text-xs font-semibold">MyVault_Vault</div>
                       <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                         Pasta visível com blobs cifrados
                       </div>
@@ -458,7 +458,7 @@ export const AuthScreen: React.FC = () => {
               >
                 Use imediatamente sem configurar OAuth ou em redes corporativas sem acesso ao Google
                 Drive. Aplica a mesma criptografia AES-256-GCM e suporta exportação{' '}
-                <span className="font-mono-tech">.myvalt</span>.
+                <span className="font-mono-tech">.myvault</span>.
               </p>
 
               <ul className="space-y-2 text-xs" style={{ color: 'var(--text-secondary)' }}>

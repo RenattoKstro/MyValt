@@ -1,5 +1,5 @@
 /**
- * Serviço de Criptografia Zero-Knowledge do MyValt (Web Crypto API).
+ * Serviço de Criptografia Zero-Knowledge do MyVault (Web Crypto API).
  *
  * Primitivas utilizadas:
  * - Cifra simétrica autenticada: AES-256-GCM (IV de 96 bits aleatório por operação, tag de 128 bits).
@@ -55,7 +55,7 @@ function getSubtle(): SubtleCrypto {
   if (!globalThis.crypto?.subtle) {
     throw new CryptoError(
       'WEB_CRYPTO_UNAVAILABLE',
-      'Web Crypto API indisponível. Execute o MyValt em contexto seguro (HTTPS ou localhost).'
+      'Web Crypto API indisponível. Execute o MyVault em contexto seguro (HTTPS ou localhost).'
     );
   }
   return globalThis.crypto.subtle;
@@ -129,7 +129,7 @@ export function bytesToHex(bytes: Uint8Array): string {
 }
 
 /**
- * Calcula hash SHA-256 em hexadecimal (usado para integridade de blobs e pacotes `.myvalt`).
+ * Calcula hash SHA-256 em hexadecimal (usado para integridade de blobs e pacotes `.myvault`).
  */
 export async function sha256Hex(data: Uint8Array | ArrayBuffer): Promise<string> {
   const subtle = getSubtle();
@@ -228,7 +228,7 @@ export async function deriveKeyFromSecret(
  *
  * @param plaintext Dados em texto claro / binário original.
  * @param key Chave AES-256-GCM em memória.
- * @param aad Contexto autenticado opcional (ex.: `myvalt:v1:blob:<id>`) para evitar troca de blocos.
+ * @param aad Contexto autenticado opcional (ex.: `myvault:v1:blob:<id>`) para evitar troca de blocos.
  */
 export async function encryptBytes(
   plaintext: Uint8Array,
@@ -277,7 +277,7 @@ export async function decryptBytes(
     if (envelope[i] !== MVEC_MAGIC[i]) {
       throw new CryptoError(
         'INVALID_FORMAT',
-        'Cabeçalho MVEC ausente — o arquivo não está no formato criptografado do MyValt.'
+        'Cabeçalho MVEC ausente — o arquivo não está no formato criptografado do MyVault.'
       );
     }
   }

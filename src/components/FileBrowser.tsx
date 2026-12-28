@@ -902,7 +902,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               }}
             >
               Ao mover entre o cofre principal e uma pasta com senha individual (que deve estar
-              desbloqueada), o MyValt re-criptografa o blob e a miniatura com a chave isolada de
+              desbloqueada), o MyVault re-criptografa o blob e a miniatura com a chave isolada de
               destino automaticamente.
             </p>
 

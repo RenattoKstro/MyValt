@@ -5,9 +5,9 @@
  * 1. `appdata` (padrão): Armazena os blobs criptografados no espaço oculto `appDataFolder`
  *    usando o escopo mínimo `https://www.googleapis.com/auth/drive.appdata`.
  *    O usuário não vê arquivos soltos no Meu Drive e outros apps não têm acesso.
- * 2. `folder`: Cria e gerencia uma pasta dedicada `MyValt_Vault` no Google Drive
+ * 2. `folder`: Cria e gerencia uma pasta dedicada `MyVault_Vault` no Google Drive
  *    usando o escopo restrito `https://www.googleapis.com/auth/drive.file` (acesso
- *    somente aos arquivos criados pelo próprio MyValt).
+ *    somente aos arquivos criados pelo próprio MyVault).
  *
  * Privacidade:
  * - O token OAuth vive apenas em memória RAM (nunca persistido em localStorage).
@@ -27,8 +27,8 @@ import type { TransferOptions, VaultStorageAdapter } from './storageAdapter';
 const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
-const MANAGED_FOLDER_NAME = 'MyValt_Vault';
-const DRIVE_SESSION_STORAGE_KEY = 'myvalt_gdrive_session_v1';
+const MANAGED_FOLDER_NAME = 'MyVault_Vault';
+const DRIVE_SESSION_STORAGE_KEY = 'myvault_gdrive_session_v1';
 
 interface CachedDriveSession {
   accessToken: string;
@@ -388,7 +388,7 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
   private getParentId(): string {
     if (this.storageMode === 'appdata') return 'appDataFolder';
     if (!this.managedFolderId) {
-      throw new Error('Pasta MyValt_Vault ainda não inicializada.');
+      throw new Error('Pasta MyVault_Vault ainda não inicializada.');
     }
     return this.managedFolderId;
   }
@@ -524,7 +524,7 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
       return id;
     }
 
-    const boundary = `myvalt_boundary_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const boundary = `myvault_boundary_${Date.now()}_${Math.random().toString(36).slice(2)}`;
     const metadata = JSON.stringify({
       name,
       parents: [this.getParentId()],

@@ -13,7 +13,7 @@ import { UploadQueuePanel } from './components/UploadQueuePanel';
 import { VaultProvider, useVault } from './store/VaultContext';
 import type { DecryptedVaultItem } from './types/vault';
 
-const MyValtShell: React.FC = () => {
+const MyVaultShell: React.FC = () => {
   const { stage, section } = useVault();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -87,7 +87,7 @@ const MyValtShell: React.FC = () => {
 export function App() {
   return (
     <VaultProvider>
-      <MyValtShell />
+      <MyVaultShell />
     </VaultProvider>
   );
 }

@@ -577,7 +577,7 @@ export const SettingsView: React.FC = () => {
                 border: '1px solid var(--border-subtle)',
               }}
             >
-              <div style={{ color: 'var(--text-muted)' }}>Espaço do MyValt</div>
+              <div style={{ color: 'var(--text-muted)' }}>Espaço do MyVault</div>
               <div className="font-semibold font-mono-tech text-sm mt-1">
                 {formatBytes(quota?.vaultUsedBytes ?? 0)}
               </div>
@@ -672,7 +672,7 @@ export const SettingsView: React.FC = () => {
                   }}
                 >
                   Alternar para{' '}
-                  {settings.driveStorageMode === 'appdata' ? 'Pasta MyValt_Vault' : 'appDataFolder'}
+                  {settings.driveStorageMode === 'appdata' ? 'Pasta MyVault_Vault' : 'appDataFolder'}
                 </button>
                 <button
                   type="button"

@@ -1,5 +1,5 @@
 /**
- * Tipos de domínio do MyValt — Cofre Zero-Knowledge.
+ * Tipos de domínio do MyVault — Cofre Zero-Knowledge.
  *
  * IMPORTANTE: Nenhum tipo aqui armazena senhas em plaintext.
  * Chaves criptográficas (`CryptoKey`) existem apenas em memória no `KeyManager`.
@@ -27,7 +27,7 @@ export interface KdfParams {
  * encapsulada (wrapped) por AES-256-GCM. Nunca contém nomes de arquivos ou senhas.
  */
 export interface VaultHeader {
-  magic: 'MYVALT_HEADER';
+  magic: 'MYVAULT_HEADER';
   version: 1;
   vaultId: string;
   createdAt: string;

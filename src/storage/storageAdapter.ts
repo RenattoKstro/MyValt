@@ -1,5 +1,5 @@
 /**
- * Contrato de armazenamento abstrato do MyValt.
+ * Contrato de armazenamento abstrato do MyVault.
  *
  * Toda comunicação com a camada de persistência envia/recebe EXCLUSIVAMENTE
  * bytes opacos (cabeçalho público ou ciphertexts AES-256-GCM).
@@ -46,7 +46,7 @@ export class InMemoryStorageAdapter implements VaultStorageAdapter {
   public failNextWritePattern: RegExp | null = null;
 
   public getAccountInfo(): GoogleAccountInfo | null {
-    return { email: 'test@local.myvalt', name: 'Test Vault' };
+    return { email: 'test@local.myvault', name: 'Test Vault' };
   }
 
   public async ensureReady(): Promise<void> {

@@ -27,14 +27,17 @@ import {
   type VaultSettings,
 } from '../types/vault';
 
-const SETTINGS_STORAGE_KEY = 'myvalt_ui_settings_v1';
+const SETTINGS_STORAGE_KEY = 'myvault_ui_settings_v1';
+const LEGACY_SETTINGS_STORAGE_KEY = 'myvalt_ui_settings_v1';
 
 export type AppSection = 'vault' | 'backup' | 'settings';
 export type ConnectionStage = 'disconnected' | 'connected-locked' | 'unlocked';
 
 function loadSavedSettings(): VaultSettings {
   try {
-    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(SETTINGS_STORAGE_KEY) ??
+      localStorage.getItem(LEGACY_SETTINGS_STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<VaultSettings>;
     return {
@@ -800,7 +803,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   // ---------------------------------------------------------------------------
-  // Integridade, Backup `.myvalt` e Alteração de Master Password
+  // Integridade, Backup `.myvault` e Alteração de Master Password
   // ---------------------------------------------------------------------------
   const runIntegrityCheck = useCallback(async () => {
     const report = await engine.checkIntegrity();
@@ -831,7 +834,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     upsertOperation({
       id: opId,
       kind: 'backup',
-      label: 'Exportação Backup .myvalt',
+      label: 'Exportação Backup .myvault',
       stage: 'Coletando blobs criptografados',
       progress: 10,
       status: 'processing',
@@ -858,7 +861,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
 
-      patchOperation(opId, { status: 'done', stage: 'Pacote .myvalt exportado', progress: 100 });
+      patchOperation(opId, { status: 'done', stage: 'Pacote .myvault exportado', progress: 100 });
       bump();
       addLog(
         'success',
@@ -873,7 +876,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       patchOperation(opId, { status: 'error', stage: 'Erro ao exportar backup', error: msg });
-      addLog('error', 'Falha ao exportar backup .myvalt', msg);
+      addLog('error', 'Falha ao exportar backup .myvault', msg);
       throw err;
     }
   }, [engine, upsertOperation, patchOperation, bump, addLog]);
@@ -907,13 +910,13 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         bump();
         addLog(
           'success',
-          `Backup .myvalt verificado e restaurado (${res.restoredBlobs} blobs). Desbloqueie com a senha mestre do backup.`
+          `Backup .myvault verificado e restaurado (${res.restoredBlobs} blobs). Desbloqueie com a senha mestre do backup.`
         );
         return { restoredBlobs: res.restoredBlobs, exportedAt: res.exportedAt };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         patchOperation(opId, { status: 'error', stage: 'Backup rejeitado', error: msg });
-        addLog('error', 'Falha na restauração do backup .myvalt', msg);
+        addLog('error', 'Falha na restauração do backup .myvault', msg);
         throw err;
       }
     },
