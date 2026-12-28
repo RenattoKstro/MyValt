@@ -201,7 +201,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
 
-          {!collapsed && renderFolderTree(folder.id, depth + 1)}
+          {!collapsed && isUnlocked && renderFolderTree(folder.id, depth + 1)}
         </div>
       );
     });

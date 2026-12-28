@@ -163,8 +163,10 @@ export const MobileNav: React.FC<MobileNavProps> = ({
                 </span>
               </button>
 
-              {folders.map((folder) => {
-                const isUnlocked = !folder.isProtected || unlockedSet.has(folder.id);
+              {folders
+                .filter((folder) => !engine.findLockedFolderInChain(folder.parentId))
+                .map((folder) => {
+                  const isUnlocked = !folder.isProtected || unlockedSet.has(folder.id);
                 return (
                   <div
                     key={folder.id}

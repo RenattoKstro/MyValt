@@ -629,6 +629,19 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
 
+          <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer text-xs">
+            <span style={{ color: 'var(--text-secondary)' }}>
+              Reconectar automaticamente ao armazenamento ao abrir o app (pula tela inicial direto
+              para a Master Password)
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.rememberConnection}
+              onChange={(e) => updateSettings({ rememberConnection: e.target.checked })}
+              className="accent-sky-400"
+            />
+          </label>
+
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="button"

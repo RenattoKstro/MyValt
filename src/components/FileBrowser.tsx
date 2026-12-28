@@ -190,9 +190,13 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     [folders, selectedFolderId]
   );
 
-  const isCurrentFolderLocked = Boolean(
-    currentFolder?.isProtected && !unlockedSet.has(currentFolder.id)
+  const lockedGateFolder = useMemo(
+    () => (currentFolder ? engine.findLockedFolderInChain(currentFolder.id) : null),
+    [engine, currentFolder, unlockedFolderIds]
   );
+
+  const isCurrentFolderLocked = lockedGateFolder !== null;
+  const hasProtectedFolders = useMemo(() => folders.some((f) => f.isProtected), [folders]);
 
   // Subpastas diretas na visão atual
   const childFolders = useMemo(() => {
@@ -206,6 +210,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     const query = search.trim().toLowerCase();
     return items
       .filter((it) => {
+        if (selectedFolderId === 'ALL' && it.isFromProtectedFolder) return false;
         if (selectedFolderId !== 'ALL' && it.folderId !== selectedFolderId) return false;
         if (categoryFilter !== 'all' && it.meta.category !== categoryFilter) return false;
         if (query && !it.meta.name.toLowerCase().includes(query)) return false;
@@ -339,6 +344,20 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             <h1 className="text-base sm:text-lg font-semibold tracking-tight truncate">
               {headerTitle}
             </h1>
+            {selectedFolderId === 'ALL' && hasProtectedFolders && (
+              <span
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium shrink-0"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  border: '1px solid var(--border-subtle)',
+                  color: 'var(--text-muted)',
+                }}
+                title="Arquivos dentro de pastas com senha individual nunca são exibidos em Todos os arquivos"
+              >
+                <FolderLock className="w-3 h-3" />
+                Pastas com senha ocultas aqui
+              </span>
+            )}
             {currentFolder?.isProtected && !isCurrentFolderLocked && (
               <button
                 id="relock-current-folder-btn"
@@ -553,10 +572,10 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       </header>
 
       {/* Main Content Area */}
-      {isCurrentFolderLocked && currentFolder ? (
+      {isCurrentFolderLocked && lockedGateFolder ? (
         <FolderLockGate
-          folder={currentFolder}
-          itemCount={engine.getFolderItemCount(currentFolder.id)}
+          folder={lockedGateFolder}
+          itemCount={engine.getFolderItemCount(lockedGateFolder.id)}
         />
       ) : (
         <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-5 pb-24 md:pb-8 space-y-6">

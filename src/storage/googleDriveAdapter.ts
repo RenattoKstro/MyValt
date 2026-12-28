@@ -28,6 +28,15 @@ const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const MANAGED_FOLDER_NAME = 'MyValt_Vault';
+const DRIVE_SESSION_STORAGE_KEY = 'myvalt_gdrive_session_v1';
+
+interface CachedDriveSession {
+  accessToken: string;
+  tokenExpiresAt: number;
+  storageMode: DriveStorageMode;
+  clientId: string;
+  accountInfo: GoogleAccountInfo | null;
+}
 
 interface GoogleTokenResponse {
   access_token?: string;
@@ -37,7 +46,7 @@ interface GoogleTokenResponse {
 }
 
 interface GoogleTokenClient {
-  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+  requestAccessToken: (overrideConfig?: { prompt?: string; hint?: string }) => void;
 }
 
 declare global {
@@ -48,6 +57,7 @@ declare global {
           initTokenClient: (config: {
             client_id: string;
             scope: string;
+            hint?: string;
             callback: (response: GoogleTokenResponse) => void;
             error_callback?: (error: { type?: string; message?: string }) => void;
           }) => GoogleTokenClient;
@@ -155,11 +165,101 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
     return `${driveScope} openid email profile`;
   }
 
+  private saveSessionCache(): void {
+    if (typeof sessionStorage === 'undefined' || !this.accessToken) return;
+    try {
+      // Guarda apenas o token OAuth temporário na aba atual (sobrevive a F5 sem novo popup;
+      // some ao fechar a aba). Nenhuma senha ou chave AES do cofre jamais é salva aqui.
+      const payload: CachedDriveSession = {
+        accessToken: this.accessToken,
+        tokenExpiresAt: this.tokenExpiresAt,
+        storageMode: this.storageMode,
+        clientId: this.clientId,
+        accountInfo: this.accountInfo,
+      };
+      sessionStorage.setItem(DRIVE_SESSION_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignora se sessionStorage estiver bloqueado
+    }
+  }
+
+  private clearSessionCache(): void {
+    if (typeof sessionStorage === 'undefined') return;
+    try {
+      sessionStorage.removeItem(DRIVE_SESSION_STORAGE_KEY);
+    } catch {
+      // Ignora
+    }
+  }
+
+  /**
+   * Restaura a sessão OAuth ainda válida da aba atual (`sessionStorage`) após F5/reload,
+   * evitando pedir login do Google novamente.
+   */
+  public async tryRestoreSession(): Promise<GoogleAccountInfo | null> {
+    if (typeof sessionStorage === 'undefined' || !this.clientId) return null;
+    try {
+      const raw = sessionStorage.getItem(DRIVE_SESSION_STORAGE_KEY);
+      if (!raw) return null;
+      const cached = JSON.parse(raw) as CachedDriveSession;
+      if (
+        !cached.accessToken ||
+        Date.now() >= cached.tokenExpiresAt ||
+        cached.storageMode !== this.storageMode ||
+        cached.clientId !== this.clientId
+      ) {
+        this.clearSessionCache();
+        return null;
+      }
+
+      this.accessToken = cached.accessToken;
+      this.tokenExpiresAt = cached.tokenExpiresAt;
+      this.accountInfo = cached.accountInfo;
+      this.managedFolderId = null;
+      this.fileIdCache.clear();
+
+      await this.ensureReady();
+      if (!this.accountInfo) {
+        await this.fetchUserProfile();
+      }
+      return this.accountInfo;
+    } catch {
+      this.accessToken = null;
+      this.tokenExpiresAt = 0;
+      this.clearSessionCache();
+      return null;
+    }
+  }
+
+  /**
+   * Tenta renovar o token Google Drive silenciosamente (`prompt: 'none'`) usando o e-mail
+   * previamente conectado, sem abrir popup interativo se a sessão Google já estiver autorizada.
+   */
+  public async trySilentSignIn(loginHint?: string): Promise<GoogleAccountInfo | null> {
+    if (!this.clientId) return null;
+    try {
+      return await this.requestTokenInternal('none', loginHint, 4500);
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Inicia o fluxo OAuth 2.0 implícito (GIS Token Client) no navegador.
-   * @param prompt Use `'select_account'` para trocar de conta ou `'consent'` para novo escopo.
+   * @param prompt Use `'select_account'` para trocar de conta, `'consent'` para novo escopo ou `''` para reutilizar a sessão.
    */
-  public async signIn(prompt: '' | 'consent' | 'select_account' = ''): Promise<GoogleAccountInfo> {
+  public async signIn(
+    prompt: '' | 'consent' | 'select_account' = '',
+    loginHint?: string
+  ): Promise<GoogleAccountInfo> {
+    return this.requestTokenInternal(prompt, loginHint);
+  }
+
+  private async requestTokenInternal(
+    prompt: '' | 'none' | 'consent' | 'select_account',
+    loginHint?: string,
+    timeoutMs?: number
+  ): Promise<GoogleAccountInfo> {
     if (!this.clientId) {
       throw new Error(
         'Google OAuth Client ID não configurado. Informe seu Client ID nas configurações ou no arquivo .env.'
@@ -173,33 +273,58 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
     }
 
     const tokenResp = await new Promise<GoogleTokenResponse>((resolve, reject) => {
+      let settled = false;
+      const timer = timeoutMs
+        ? window.setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              reject(new Error('Tempo limite excedido na renovação silenciosa do Google Drive.'));
+            }
+          }, timeoutMs)
+        : null;
+
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) window.clearTimeout(timer);
+        fn();
+      };
+
       const client = oauth2.initTokenClient({
         client_id: this.clientId,
         scope: this.getScope(),
+        ...(loginHint ? { hint: loginHint } : {}),
         callback: (resp) => {
-          if (resp.error || !resp.access_token) {
-            reject(
-              new Error(
-                resp.error_description ||
-                  resp.error ||
-                  'Autenticação Google cancelada ou recusada.'
-              )
-            );
-            return;
-          }
-          resolve(resp);
+          finish(() => {
+            if (resp.error || !resp.access_token) {
+              reject(
+                new Error(
+                  resp.error_description ||
+                    resp.error ||
+                    'Autenticação Google cancelada ou recusada.'
+                )
+              );
+              return;
+            }
+            resolve(resp);
+          });
         },
         error_callback: (err) => {
-          reject(
-            new Error(
-              err?.message ||
-                'Popup do Google bloqueado ou fechado antes da conclusão da autenticação.'
-            )
-          );
+          finish(() => {
+            reject(
+              new Error(
+                err?.message ||
+                  'Popup do Google bloqueado ou fechado antes da conclusão da autenticação.'
+              )
+            );
+          });
         },
       });
 
-      client.requestAccessToken({ prompt });
+      client.requestAccessToken({
+        prompt,
+        ...(loginHint ? { hint: loginHint } : {}),
+      });
     });
 
     this.accessToken = tokenResp.access_token!;
@@ -210,6 +335,7 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
 
     await this.fetchUserProfile();
     await this.ensureReady();
+    this.saveSessionCache();
     return this.accountInfo!;
   }
 
@@ -249,6 +375,7 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
     if (resp.status === 401) {
       this.accessToken = null;
       this.tokenExpiresAt = 0;
+      this.clearSessionCache();
       throw new Error('Sessão Google Drive expirada. Reconecte sua conta.');
     }
     return resp;
@@ -565,6 +692,7 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
     this.accountInfo = null;
     this.managedFolderId = null;
     this.fileIdCache.clear();
+    this.clearSessionCache();
 
     if (token && window.google?.accounts?.oauth2?.revoke) {
       await new Promise<void>((resolve) => {

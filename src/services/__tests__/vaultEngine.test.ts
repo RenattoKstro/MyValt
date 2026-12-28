@@ -56,15 +56,40 @@ describe('VaultEngine — Zero-Knowledge, Cofre Aninhado, Rotação com Rollback
       null,
       NO_THUMB_SETTINGS
     );
+    const normalRootItem = await engine.uploadFile(
+      makeFile('arquivo-comum.txt', 'Visivel em Todos os arquivos'),
+      null,
+      NO_THUMB_SETTINGS
+    );
     await engine.moveItem(rootItem.id, protectedFolder.id);
 
-    // Ao rebloquear a pasta, o item desaparece da lista acessível e não pode ser decifrado
-    engine.lockFolder(protectedFolder.id);
-    expect(engine.getAccessibleItems('ALL')).toHaveLength(0);
-    await expect(engine.decryptItemContent(rootItem.id)).rejects.toThrow();
+    // Subpasta dentro da pasta protegida também deve ficar isolada de "Todos os arquivos"
+    const nestedSubfolder = await engine.createFolder({
+      name: 'Subpasta Interna',
+      parentId: protectedFolder.id,
+    });
+    const subItem = await engine.uploadFile(
+      makeFile('item-subpasta.txt', 'Dentro de subpasta de pasta protegida'),
+      nestedSubfolder.id,
+      NO_THUMB_SETTINGS
+    );
 
-    // Desbloqueando com a senha correta da pasta, o item reaparece e decifra perfeitamente
+    // MESMO COM A PASTA PROTEGIDA DESBLOQUEADA, seus itens e subpastas NUNCA aparecem em "Todos os arquivos"
+    const allWhileUnlocked = engine.getAccessibleItems('ALL');
+    expect(allWhileUnlocked.map((i) => i.id)).toEqual([normalRootItem.id]);
+
+    // Ao rebloquear a pasta, o item e a subpasta ficam inacessíveis e não podem ser decifrados
+    engine.lockFolder(protectedFolder.id);
+    expect(engine.getAccessibleItems('ALL').map((i) => i.id)).toEqual([normalRootItem.id]);
+    expect(engine.getAccessibleItems(protectedFolder.id)).toHaveLength(0);
+    expect(engine.getAccessibleItems(nestedSubfolder.id)).toHaveLength(0);
+    await expect(engine.decryptItemContent(rootItem.id)).rejects.toThrow();
+    await expect(engine.decryptItemContent(subItem.id)).rejects.toThrow();
+
+    // Desbloqueando com a senha correta da pasta, os itens só aparecem dentro da própria pasta (nunca em ALL)
     await engine.unlockFolder(protectedFolder.id, 'FolderSecret#77');
+    expect(engine.getAccessibleItems('ALL').map((i) => i.id)).toEqual([normalRootItem.id]);
+
     const accessible = engine.getAccessibleItems(protectedFolder.id);
     expect(accessible).toHaveLength(1);
     expect(accessible[0].meta.name).toBe('nota-privada.md');

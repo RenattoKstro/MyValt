@@ -60,6 +60,7 @@ function persistSettings(settings: VaultSettings): void {
 interface VaultContextValue {
   engine: VaultEngine;
   stage: ConnectionStage;
+  isRestoringSession: boolean;
   backendType: StorageBackendType;
   storageLabel: string;
   account: GoogleAccountInfo | null;
@@ -90,7 +91,10 @@ interface VaultContextValue {
 
   // Conexão e autenticação
   connectLocalVault: () => Promise<void>;
-  connectGoogleDrive: (prompt?: '' | 'consent' | 'select_account') => Promise<void>;
+  connectGoogleDrive: (
+    prompt?: '' | 'consent' | 'select_account',
+    overrideClientId?: string
+  ) => Promise<void>;
   disconnectStorage: () => Promise<void>;
   refreshVaultPresence: () => Promise<void>;
 
@@ -151,6 +155,9 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [engine] = useState(() => new VaultEngine(localAdapter, settings.memoryCacheLimitMB));
 
   const [stage, setStage] = useState<ConnectionStage>('disconnected');
+  const [isRestoringSession, setIsRestoringSession] = useState<boolean>(
+    () => settings.rememberConnection && settings.hasConnectedBefore
+  );
   const [backendType, setBackendType] = useState<StorageBackendType>('local');
   const [storageLabel, setStorageLabel] = useState<string>(localAdapter.storageLabel);
   const [account, setAccount] = useState<GoogleAccountInfo | null>(null);
@@ -159,7 +166,8 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [quota, setQuota] = useState<StorageQuota | null>(null);
   const [integrityReport, setIntegrityReport] = useState<IntegrityReport | null>(null);
   const [section, setSection] = useState<AppSection>('vault');
-  const [selectedFolderId, setSelectedFolderId] = useState<string | null | 'ALL'>('ALL');
+  const [selectedFolderId, setSelectedFolderIdState] = useState<string | null | 'ALL'>('ALL');
+  const selectedFolderIdRef = useRef<string | null | 'ALL'>('ALL');
   const [revision, setRevision] = useState(0);
   const [pendingRecoveryKey, setPendingRecoveryKey] = useState<string | null>(null);
 
@@ -174,15 +182,30 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [logs, setLogs] = useState<OperationLogEntry[]>([]);
   const abortControllersRef = useRef(new Map<string, AbortController>());
 
-  const bump = useCallback(() => {
-    setFolders(engine.getFolders());
-    setItems(engine.getAccessibleItems('ALL'));
-    setUnlockedFolderIds(engine.keyManager.getUnlockedFolderIds());
-    setLastBackupAt(engine.getManifest()?.lastBackupAt ?? null);
-    setLastSyncedAt(engine.getLastSyncedAt());
-    setCacheUsedBytes(engine.cache.usedBytes);
-    setRevision((r) => r + 1);
-  }, [engine]);
+  const bump = useCallback(
+    (folderOverride?: string | null | 'ALL') => {
+      const activeFolder =
+        folderOverride !== undefined ? folderOverride : selectedFolderIdRef.current;
+      setFolders(engine.getFolders());
+      // Respeita o isolamento: em 'ALL', itens de pastas protegidas NUNCA entram na lista!
+      setItems(engine.getAccessibleItems(activeFolder));
+      setUnlockedFolderIds(engine.keyManager.getUnlockedFolderIds());
+      setLastBackupAt(engine.getManifest()?.lastBackupAt ?? null);
+      setLastSyncedAt(engine.getLastSyncedAt());
+      setCacheUsedBytes(engine.cache.usedBytes);
+      setRevision((r) => r + 1);
+    },
+    [engine]
+  );
+
+  const setSelectedFolderId = useCallback(
+    (nextId: string | null | 'ALL') => {
+      selectedFolderIdRef.current = nextId;
+      setSelectedFolderIdState(nextId);
+      setItems(engine.getAccessibleItems(nextId));
+    },
+    [engine]
+  );
 
   const addLog = useCallback(
     (level: OperationLogEntry['level'], message: string, detail?: string) => {
@@ -246,32 +269,108 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setStorageLabel(adapter.storageLabel);
       setAccount(adapter.getAccountInfo());
       setIntegrityReport(null);
-      setSelectedFolderId('ALL');
+      selectedFolderIdRef.current = 'ALL';
+      setSelectedFolderIdState('ALL');
       setSection('vault');
       await refreshVaultPresence();
       await refreshQuota();
       setStage('connected-locked');
-      bump();
+      bump('ALL');
     },
     [engine, refreshVaultPresence, refreshQuota, bump]
   );
 
+  // Auto-reconexão na inicialização (evita pedir conexão do Drive/Local toda vez)
+  const autoConnectRanRef = useRef(false);
+  useEffect(() => {
+    if (autoConnectRanRef.current) return;
+    autoConnectRanRef.current = true;
+
+    if (!settings.rememberConnection || !settings.hasConnectedBefore) {
+      setIsRestoringSession(false);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        if (settings.preferredBackend === 'local') {
+          await localAdapter.ensureReady();
+          if (!cancelled) {
+            await attachAdapter(localAdapter);
+          }
+        } else if (settings.preferredBackend === 'google-drive' && settings.googleClientId) {
+          driveAdapter.configure(settings.googleClientId, settings.driveStorageMode);
+          // 1. Restaura sessão válida em sessionStorage (instantâneo após F5)
+          let user = await driveAdapter.tryRestoreSession();
+          // 2. Se aba foi reaberta ou token expirou, tenta renovação silenciosa sem popup
+          if (!user && settings.lastGoogleEmail) {
+            user = await driveAdapter.trySilentSignIn(settings.lastGoogleEmail);
+          }
+          if (user && !cancelled) {
+            await attachAdapter(driveAdapter);
+            updateSettings({ lastGoogleEmail: user.email });
+            addLog('info', `Sessão Google Drive restaurada automaticamente (${user.email}).`);
+          }
+        }
+      } catch {
+        // Mantém na AuthScreen com botão rápido de 1 clique
+      } finally {
+        if (!cancelled) setIsRestoringSession(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    settings.rememberConnection,
+    settings.hasConnectedBefore,
+    settings.preferredBackend,
+    settings.googleClientId,
+    settings.driveStorageMode,
+    settings.lastGoogleEmail,
+    localAdapter,
+    driveAdapter,
+    attachAdapter,
+    updateSettings,
+    addLog,
+  ]);
+
   const connectLocalVault = useCallback(async () => {
     await localAdapter.ensureReady();
     await attachAdapter(localAdapter);
-    updateSettings({ preferredBackend: 'local' });
+    updateSettings({ preferredBackend: 'local', hasConnectedBefore: true });
     addLog('info', 'Conectado ao Cofre Local (IndexedDB) com criptografia AES-256-GCM.');
   }, [localAdapter, attachAdapter, updateSettings, addLog]);
 
   const connectGoogleDrive = useCallback(
-    async (prompt: '' | 'consent' | 'select_account' = '') => {
-      driveAdapter.configure(settings.googleClientId, settings.driveStorageMode);
-      const user = await driveAdapter.signIn(prompt);
+    async (
+      prompt: '' | 'consent' | 'select_account' = '',
+      overrideClientId?: string
+    ) => {
+      const effectiveClientId = (overrideClientId ?? settings.googleClientId).trim();
+      driveAdapter.configure(effectiveClientId, settings.driveStorageMode);
+      const loginHint = prompt === '' ? settings.lastGoogleEmail || undefined : undefined;
+      const user = await driveAdapter.signIn(prompt, loginHint);
       await attachAdapter(driveAdapter);
-      updateSettings({ preferredBackend: 'google-drive' });
+      updateSettings({
+        googleClientId: effectiveClientId,
+        preferredBackend: 'google-drive',
+        hasConnectedBefore: true,
+        lastGoogleEmail: user.email,
+      });
       addLog('success', `Google Drive conectado como ${user.email} (${driveAdapter.storageLabel}).`);
     },
-    [driveAdapter, settings.googleClientId, settings.driveStorageMode, attachAdapter, updateSettings, addLog]
+    [
+      driveAdapter,
+      settings.googleClientId,
+      settings.driveStorageMode,
+      settings.lastGoogleEmail,
+      attachAdapter,
+      updateSettings,
+      addLog,
+    ]
   );
 
   const lockVault = useCallback(
@@ -279,9 +378,10 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!engine.isUnlocked && stage !== 'unlocked') return;
       engine.lock();
       setStage((prev) => (prev === 'disconnected' ? 'disconnected' : 'connected-locked'));
-      setSelectedFolderId('ALL');
+      selectedFolderIdRef.current = 'ALL';
+      setSelectedFolderIdState('ALL');
       setSection('vault');
-      bump();
+      bump('ALL');
       addLog('info', reason ? `Cofre bloqueado: ${reason}` : 'Cofre bloqueado com segurança.');
     },
     [engine, stage, bump, addLog]
@@ -296,9 +396,10 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setHasExistingVault(false);
     setIntegrityReport(null);
     setStage('disconnected');
-    bump();
+    updateSettings({ hasConnectedBefore: false });
+    bump('ALL');
     addLog('info', 'Sessão de armazenamento desconectada e chaves descartadas da memória.');
-  }, [engine, bump, addLog]);
+  }, [engine, updateSettings, bump, addLog]);
 
   // ---------------------------------------------------------------------------
   // Auto-Lock por inatividade, troca de aba e atalhos globais (Ctrl+Shift+L / D)
@@ -883,6 +984,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const value: VaultContextValue = {
     engine,
     stage,
+    isRestoringSession,
     backendType,
     storageLabel,
     account,

@@ -261,11 +261,43 @@ export class VaultEngine {
     return this.manifest.folders.find((f) => f.id === folderId) ?? null;
   }
 
+  /**
+   * Verifica se a pasta ou qualquer pasta ancestral na árvore possui senha individual.
+   */
+  public hasProtectedFolderInChain(folderId: string | null): boolean {
+    let cursor = folderId;
+    const visited = new Set<string>();
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const folder = this.getFolderById(cursor);
+      if (!folder) break;
+      if (folder.isProtected) return true;
+      cursor = folder.parentId;
+    }
+    return false;
+  }
+
+  /**
+   * Retorna a primeira pasta protegida e atualmente TRANCADA na cadeia (a própria pasta
+   * ou um ancestral). Retorna `null` se o caminho inteiro estiver acessível.
+   */
+  public findLockedFolderInChain(folderId: string | null): VaultFolder | null {
+    let cursor = folderId;
+    const visited = new Set<string>();
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const folder = this.getFolderById(cursor);
+      if (!folder) break;
+      if (folder.isProtected && !this.keyManager.isFolderUnlocked(folder.id)) {
+        return folder;
+      }
+      cursor = folder.parentId;
+    }
+    return null;
+  }
+
   public isFolderLocked(folderId: string | null): boolean {
-    if (!folderId) return false;
-    const folder = this.getFolderById(folderId);
-    if (!folder || !folder.isProtected) return false;
-    return !this.keyManager.isFolderUnlocked(folderId);
+    return this.findLockedFolderInChain(folderId) !== null;
   }
 
   public getFolderItemCount(folderId: string | null): number {
@@ -463,16 +495,39 @@ export class VaultEngine {
   // ---------------------------------------------------------------------------
 
   /**
-   * Retorna os itens acessíveis (descriptografados em memória).
-   * Itens em pastas protegidas e trancadas NÃO são expostos na listagem nem na busca.
+   * Retorna os itens acessíveis para a visão solicitada.
+   *
+   * REGRA DE PRIVACIDADE ESTRITA:
+   * - Na visão global (`'ALL'` / "Todos os arquivos"), NENHUM item pertencente a uma pasta
+   *   com senha individual (ou subpasta dentro dela) é exibido — esteja ela trancada ou
+   *   momentaneamente destravada na sessão.
+   * - Ao abrir explicitamente uma pasta específica, seus itens só são retornados se a pasta
+   *   e todos os seus ancestrais estiverem desbloqueados.
    */
-  public getAccessibleItems(folderIdFilter?: string | null | 'ALL'): DecryptedVaultItem[] {
+  public getAccessibleItems(folderIdFilter: string | null | 'ALL' = 'ALL'): DecryptedVaultItem[] {
     if (!this.manifest) return [];
+
+    // Se a pasta solicitada ou algum ancestral estiver trancado, não expõe nenhum item
+    if (folderIdFilter !== 'ALL' && folderIdFilter !== null) {
+      if (this.findLockedFolderInChain(folderIdFilter) !== null) {
+        return [];
+      }
+    }
+
     const results: DecryptedVaultItem[] = [];
 
     for (const rec of this.manifest.items) {
-      if (folderIdFilter !== 'ALL' && folderIdFilter !== undefined) {
-        if (rec.folderId !== folderIdFilter) continue;
+      if (folderIdFilter === 'ALL') {
+        // Isolamento absoluto: itens de pastas com senha NUNCA vazam para "Todos os arquivos"
+        if (this.hasProtectedFolderInChain(rec.folderId)) {
+          continue;
+        }
+      } else if (rec.folderId !== folderIdFilter) {
+        continue;
+      }
+
+      if (this.findLockedFolderInChain(rec.folderId) !== null) {
+        continue;
       }
 
       const folder = this.getFolderById(rec.folderId);
@@ -480,7 +535,7 @@ export class VaultEngine {
 
       if (isProtected) {
         if (!rec.folderId || !this.keyManager.isFolderUnlocked(rec.folderId)) {
-          continue; // Pasta trancada — metadados permanecem inacessíveis
+          continue;
         }
         const meta = this.unlockedFolderItemMeta.get(rec.id) ?? rec.meta;
         if (!meta) continue;
@@ -518,6 +573,9 @@ export class VaultEngine {
   }
 
   private resolveItemKey(rec: VaultItemRecord): { key: CryptoKey; isProtected: boolean } {
+    if (this.findLockedFolderInChain(rec.folderId) !== null) {
+      throw new Error('Este arquivo está dentro de uma pasta trancada. Desbloqueie-a primeiro.');
+    }
     const folder = this.getFolderById(rec.folderId);
     const isProtected = Boolean(folder?.isProtected);
     const key = this.keyManager.resolveKeyForFolder(rec.folderId, isProtected);

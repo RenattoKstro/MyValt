@@ -6,8 +6,10 @@ import {
   Cloud,
   HardDrive,
   KeyRound,
+  Loader2,
   Lock,
   Moon,
+  Pencil,
   ShieldCheck,
   Sparkles,
   Sun,
@@ -16,24 +18,31 @@ import { useVault } from '../store/VaultContext';
 import type { DriveStorageMode, ThemeMode } from '../types/vault';
 
 export const AuthScreen: React.FC = () => {
-  const { settings, updateSettings, connectGoogleDrive, connectLocalVault } = useVault();
+  const { settings, updateSettings, isRestoringSession, connectGoogleDrive, connectLocalVault } =
+    useVault();
+  const hasSavedClientId = Boolean(settings.googleClientId.trim());
   const [clientIdInput, setClientIdInput] = useState(settings.googleClientId);
+  const [editingClientId, setEditingClientId] = useState(!hasSavedClientId);
   const [showGuide, setShowGuide] = useState(false);
   const [busyMode, setBusyMode] = useState<'drive' | 'local' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const handleDriveConnect = async () => {
+  const handleDriveConnect = async (forceAccountPicker = false) => {
     setError(null);
     const trimmed = clientIdInput.trim();
     if (!trimmed) {
       setError('Informe o seu Google OAuth Client ID antes de conectar ao Google Drive.');
+      setEditingClientId(true);
       setShowGuide(true);
       return;
     }
     updateSettings({ googleClientId: trimmed });
+    setEditingClientId(false);
     setBusyMode('drive');
     try {
-      await connectGoogleDrive('select_account');
+      // Se já conectou antes e não pediu para trocar conta, reutiliza a sessão com login_hint
+      const prompt = forceAccountPicker || !settings.lastGoogleEmail ? 'select_account' : '';
+      await connectGoogleDrive(prompt, trimmed);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha na autenticação Google.');
     } finally {
@@ -62,6 +71,25 @@ export const AuthScreen: React.FC = () => {
   const setDriveMode = (mode: DriveStorageMode) => {
     updateSettings({ driveStorageMode: mode });
   };
+
+  if (isRestoringSession) {
+    return (
+      <div className="min-h-full w-full vault-ambient flex items-center justify-center p-6">
+        <div className="vault-glass-strong rounded-2xl px-7 py-6 flex flex-col items-center gap-3 text-center max-w-xs w-full">
+          <Loader2 className="w-6 h-6 animate-spin" style={{ color: 'var(--accent)' }} />
+          <div className="text-sm font-semibold">Reconectando ao MyValt...</div>
+          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            Restaurando sua sessão de armazenamento com segurança.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const maskedClientId =
+    clientIdInput.trim().length > 18
+      ? `${clientIdInput.trim().slice(0, 12)}•••${clientIdInput.trim().slice(-14)}`
+      : clientIdInput.trim();
 
   return (
     <div className="min-h-full w-full vault-ambient flex flex-col justify-between px-4 py-8 sm:px-6">
@@ -119,13 +147,28 @@ export const AuthScreen: React.FC = () => {
           <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight mb-3">
             Seu cofre pessoal criptografado
           </h1>
-          <p className="text-sm sm:text-base max-w-xl mx-auto leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+          <p
+            className="text-sm sm:text-base max-w-xl mx-auto leading-relaxed"
+            style={{ color: 'var(--text-secondary)' }}
+          >
             Todos os arquivos, miniaturas e metadados são cifrados no seu navegador com{' '}
-            <span className="font-mono-tech text-xs px-1.5 py-0.5 rounded" style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+            <span
+              className="font-mono-tech text-xs px-1.5 py-0.5 rounded"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                border: '1px solid var(--border-subtle)',
+              }}
+            >
               AES-256-GCM
             </span>{' '}
             e{' '}
-            <span className="font-mono-tech text-xs px-1.5 py-0.5 rounded" style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+            <span
+              className="font-mono-tech text-xs px-1.5 py-0.5 rounded"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                border: '1px solid var(--border-subtle)',
+              }}
+            >
               PBKDF2-SHA256
             </span>{' '}
             antes de tocar o armazenamento.
@@ -174,28 +217,83 @@ export const AuthScreen: React.FC = () => {
               </div>
 
               <div className="space-y-3.5 mt-4">
-                <div>
-                  <label
-                    htmlFor="google-client-id-input"
-                    className="block text-xs font-medium mb-1.5"
-                    style={{ color: 'var(--text-secondary)' }}
-                  >
-                    Google Cloud OAuth Client ID
-                  </label>
-                  <input
-                    id="google-client-id-input"
-                    type="text"
-                    value={clientIdInput}
-                    onChange={(e) => setClientIdInput(e.target.value)}
-                    placeholder="xxxxxxxxxxxx-xxxxxxxxxxxxxxxx.apps.googleusercontent.com"
-                    className="w-full rounded-xl px-3.5 py-2.5 text-xs font-mono-tech outline-none transition-colors"
+                {/* Client ID: oculto por padrão quando já salvo ou definido no .env */}
+                {!editingClientId && clientIdInput.trim() ? (
+                  <div
+                    className="rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs"
                     style={{
                       backgroundColor: 'var(--bg-subtle)',
                       border: '1px solid var(--border-subtle)',
-                      color: 'var(--text-primary)',
                     }}
-                  />
-                </div>
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CheckCircle2
+                        className="w-4 h-4 shrink-0"
+                        style={{ color: 'var(--safe)' }}
+                      />
+                      <div className="min-w-0">
+                        <div className="font-medium text-xs">Client ID salvo</div>
+                        <div
+                          className="font-mono-tech text-[10px] truncate"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {maskedClientId}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setEditingClientId(true)}
+                      className="text-[11px] px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer shrink-0"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        border: '1px solid var(--border-subtle)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <Pencil className="w-3 h-3" />
+                      Alterar
+                    </button>
+                  </div>
+                ) : (
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label
+                        htmlFor="google-client-id-input"
+                        className="block text-xs font-medium"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        Google Cloud OAuth Client ID (configurado apenas 1 vez)
+                      </label>
+                      {hasSavedClientId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setClientIdInput(settings.googleClientId);
+                            setEditingClientId(false);
+                          }}
+                          className="text-[11px] cursor-pointer hover:underline"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          Cancelar
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      id="google-client-id-input"
+                      type="text"
+                      value={clientIdInput}
+                      onChange={(e) => setClientIdInput(e.target.value)}
+                      placeholder="xxxxxxxxxxxx-xxxxxxxxxxxxxxxx.apps.googleusercontent.com"
+                      className="w-full rounded-xl px-3.5 py-2.5 text-xs font-mono-tech outline-none transition-colors"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        border: '1px solid var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+                )}
 
                 <div>
                   <span
@@ -248,68 +346,89 @@ export const AuthScreen: React.FC = () => {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setShowGuide((v) => !v)}
-                  className="text-xs flex items-center gap-1 cursor-pointer hover:underline"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  {showGuide ? (
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  )}
-                  Como obter o Client ID no Google Cloud (2 min)
-                </button>
+                {editingClientId && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowGuide((v) => !v)}
+                      className="text-xs flex items-center gap-1 cursor-pointer hover:underline"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      {showGuide ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                      Como obter o Client ID no Google Cloud (2 min)
+                    </button>
 
-                {showGuide && (
-                  <ol
-                    className="text-xs space-y-1.5 rounded-xl p-3.5 list-decimal list-inside leading-relaxed"
-                    style={{
-                      backgroundColor: 'var(--bg-subtle)',
-                      border: '1px solid var(--border-subtle)',
-                      color: 'var(--text-secondary)',
-                    }}
-                  >
-                    <li>
-                      Abra o Google Cloud Console → <strong>APIs e Serviços</strong> → ative a{' '}
-                      <strong>Google Drive API</strong>.
-                    </li>
-                    <li>
-                      Em <strong>Tela de permissão OAuth</strong>, selecione{' '}
-                      <strong>Externo</strong> (modo Teste) e adicione seu e-mail como usuário de
-                      teste.
-                    </li>
-                    <li>
-                      Em <strong>Credenciais → Criar credenciais → ID do cliente OAuth</strong>{' '}
-                      (Aplicativo da Web), adicione{' '}
-                      <code className="font-mono-tech">{window.location.origin}</code> em{' '}
-                      <em>Origens JavaScript autorizadas</em>.
-                    </li>
-                    <li>
-                      Cole o Client ID acima (ou defina{' '}
-                      <code className="font-mono-tech">VITE_GOOGLE_CLIENT_ID</code> no{' '}
-                      <code className="font-mono-tech">.env</code>).
-                    </li>
-                  </ol>
+                    {showGuide && (
+                      <ol
+                        className="text-xs space-y-1.5 rounded-xl p-3.5 list-decimal list-inside leading-relaxed"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          border: '1px solid var(--border-subtle)',
+                          color: 'var(--text-secondary)',
+                        }}
+                      >
+                        <li>
+                          Abra o Google Cloud Console → <strong>APIs e Serviços</strong> → ative a{' '}
+                          <strong>Google Drive API</strong>.
+                        </li>
+                        <li>
+                          Em <strong>Tela de permissão OAuth</strong>, selecione{' '}
+                          <strong>Externo</strong> (modo Teste) e adicione seu e-mail como usuário
+                          de teste.
+                        </li>
+                        <li>
+                          Em <strong>Credenciais → Criar credenciais → ID do cliente OAuth</strong>{' '}
+                          (Aplicativo da Web), adicione{' '}
+                          <code className="font-mono-tech">{window.location.origin}</code> em{' '}
+                          <em>Origens JavaScript autorizadas</em>.
+                        </li>
+                        <li>
+                          Cole o Client ID acima (fica salvo automaticamente no navegador ou no{' '}
+                          <code className="font-mono-tech">.env</code>).
+                        </li>
+                      </ol>
+                    )}
+                  </>
                 )}
               </div>
             </div>
 
-            <button
-              id="connect-google-drive-btn"
-              type="button"
-              disabled={busyMode !== null}
-              onClick={handleDriveConnect}
-              className="mt-5 w-full py-2.5 px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition-opacity disabled:opacity-60"
-              style={{
-                backgroundColor: 'var(--accent)',
-                color: 'var(--accent-contrast)',
-              }}
-            >
-              <Cloud className="w-4 h-4" />
-              {busyMode === 'drive' ? 'Conectando ao Google Drive...' : 'Entrar com Google Drive'}
-            </button>
+            <div className="mt-5 space-y-2">
+              <button
+                id="connect-google-drive-btn"
+                type="button"
+                disabled={busyMode !== null}
+                onClick={() => void handleDriveConnect(false)}
+                className="w-full py-2.5 px-4 rounded-xl text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer transition-opacity disabled:opacity-60"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--accent-contrast)',
+                }}
+              >
+                <Cloud className="w-4 h-4" />
+                {busyMode === 'drive'
+                  ? 'Conectando ao Google Drive...'
+                  : settings.lastGoogleEmail
+                    ? `Continuar com ${settings.lastGoogleEmail}`
+                    : 'Entrar com Google Drive'}
+              </button>
+
+              {settings.lastGoogleEmail && (
+                <button
+                  type="button"
+                  disabled={busyMode !== null}
+                  onClick={() => void handleDriveConnect(true)}
+                  className="w-full text-center text-[11px] py-1 cursor-pointer hover:underline"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  Usar outra conta Google
+                </button>
+              )}
+            </div>
           </section>
 
           {/* Local Offline / Instant Self-Hosted Card */}
@@ -318,7 +437,10 @@ export const AuthScreen: React.FC = () => {
               <div className="flex items-center gap-2.5 mb-4">
                 <div
                   className="w-10 h-10 rounded-xl flex items-center justify-center"
-                  style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
                 >
                   <HardDrive className="w-5 h-5" style={{ color: 'var(--text-primary)' }} />
                 </div>
@@ -330,7 +452,10 @@ export const AuthScreen: React.FC = () => {
                 </div>
               </div>
 
-              <p className="text-xs leading-relaxed mb-4" style={{ color: 'var(--text-secondary)' }}>
+              <p
+                className="text-xs leading-relaxed mb-4"
+                style={{ color: 'var(--text-secondary)' }}
+              >
                 Use imediatamente sem configurar OAuth ou em redes corporativas sem acesso ao Google
                 Drive. Aplica a mesma criptografia AES-256-GCM e suporta exportação{' '}
                 <span className="font-mono-tech">.myvalt</span>.
@@ -343,7 +468,7 @@ export const AuthScreen: React.FC = () => {
                 </li>
                 <li className="flex items-center gap-2">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--safe)' }} />
-                  Pastas com senha individual
+                  Pastas com senha isoladas
                 </li>
                 <li className="flex items-center gap-2">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--safe)' }} />

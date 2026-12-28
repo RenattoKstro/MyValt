@@ -136,6 +136,9 @@ export interface VaultSettings {
   googleClientId: string;
   driveStorageMode: DriveStorageMode;
   preferredBackend: StorageBackendType;
+  rememberConnection: boolean;
+  hasConnectedBefore: boolean;
+  lastGoogleEmail: string;
 }
 
 export const DEFAULT_SETTINGS: VaultSettings = {
@@ -150,6 +153,9 @@ export const DEFAULT_SETTINGS: VaultSettings = {
   googleClientId: import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '',
   driveStorageMode: 'appdata',
   preferredBackend: 'google-drive',
+  rememberConnection: true,
+  hasConnectedBefore: false,
+  lastGoogleEmail: '',
 };
 
 export interface GoogleAccountInfo {
