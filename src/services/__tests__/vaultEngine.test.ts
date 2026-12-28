@@ -1,0 +1,172 @@
+import { describe, expect, it } from 'vitest';
+import { InMemoryStorageAdapter } from '../../storage/storageAdapter';
+import { BackupVerificationError } from '../backupService';
+import { VaultEngine } from '../vaultEngine';
+
+const FAST_ITERATIONS = 10_000;
+
+const NO_THUMB_SETTINGS = {
+  enableThumbnails: false,
+  thumbnailQuality: 'medium' as const,
+  thumbnailMaxDimension: 320 as const,
+};
+
+function makeFile(name: string, content: string, type = 'text/plain'): File {
+  return new File([content], name, { type });
+}
+
+describe('VaultEngine — Zero-Knowledge, Cofre Aninhado, Rotação com Rollback e Backup .myvalt', () => {
+  it('envia arquivos com zero vazamento de nomes ou conteúdo em texto puro no storage', async () => {
+    const storage = new InMemoryStorageAdapter();
+    const engine = new VaultEngine(storage);
+
+    await engine.createVault('MasterZeroKnowledge!1', FAST_ITERATIONS);
+    const file = makeFile('extrato-bancario-secreto.txt', 'CONTEUDO_SECRETO_123456');
+    const uploaded = await engine.uploadFile(file, null, NO_THUMB_SETTINGS);
+
+    // Inspeciona todos os arquivos gravados no backend opaco
+    const storedFiles = await storage.listFiles();
+    for (const entry of storedFiles) {
+      expect(entry.name).not.toContain('extrato-bancario-secreto');
+      const raw = await storage.readFile(entry.name);
+      const rawText = new TextDecoder('utf-8', { fatal: false }).decode(raw ?? new Uint8Array());
+      expect(rawText).not.toContain('CONTEUDO_SECRETO_123456');
+      expect(rawText).not.toContain('extrato-bancario-secreto.txt');
+    }
+
+    // Descriptografia sob demanda devolve exatamente o conteúdo original
+    const decrypted = await engine.decryptItemContent(uploaded.id);
+    expect(new TextDecoder().decode(decrypted.bytes)).toBe('CONTEUDO_SECRETO_123456');
+    expect(decrypted.fileName).toBe('extrato-bancario-secreto.txt');
+  });
+
+  it('isola pastas com senha individual e re-criptografa ao mover arquivo entre Raiz e Pasta Protegida', async () => {
+    const storage = new InMemoryStorageAdapter();
+    const engine = new VaultEngine(storage);
+
+    await engine.createVault('MasterPass!2026', FAST_ITERATIONS);
+    const protectedFolder = await engine.createFolder({
+      name: 'Cofre Secreto',
+      password: 'FolderSecret#77',
+    });
+
+    // Envia arquivo na raiz (cifrado com MVK) e move para a pasta protegida (re-cifrado com FolderKey)
+    const rootItem = await engine.uploadFile(
+      makeFile('nota-privada.md', 'Segredo movido para pasta com senha'),
+      null,
+      NO_THUMB_SETTINGS
+    );
+    await engine.moveItem(rootItem.id, protectedFolder.id);
+
+    // Ao rebloquear a pasta, o item desaparece da lista acessível e não pode ser decifrado
+    engine.lockFolder(protectedFolder.id);
+    expect(engine.getAccessibleItems('ALL')).toHaveLength(0);
+    await expect(engine.decryptItemContent(rootItem.id)).rejects.toThrow();
+
+    // Desbloqueando com a senha correta da pasta, o item reaparece e decifra perfeitamente
+    await engine.unlockFolder(protectedFolder.id, 'FolderSecret#77');
+    const accessible = engine.getAccessibleItems(protectedFolder.id);
+    expect(accessible).toHaveLength(1);
+    expect(accessible[0].meta.name).toBe('nota-privada.md');
+    expect(accessible[0].isFromProtectedFolder).toBe(true);
+
+    const decrypted = await engine.decryptItemContent(rootItem.id);
+    expect(new TextDecoder().decode(decrypted.bytes)).toBe('Segredo movido para pasta com senha');
+  });
+
+  it('altera Master Password com re-criptografia em lote e faz ROLLBACK seguro em caso de falha', async () => {
+    const storage = new InMemoryStorageAdapter();
+    const engine = new VaultEngine(storage);
+
+    await engine.createVault('SenhaAntiga#11', FAST_ITERATIONS);
+    const itemA = await engine.uploadFile(makeFile('a.txt', 'Conteudo A'), null, NO_THUMB_SETTINGS);
+    const itemB = await engine.uploadFile(makeFile('b.txt', 'Conteudo B'), null, NO_THUMB_SETTINGS);
+
+    // 1. Simula erro de rede/storage no meio da rotação -> deve executar rollback automático
+    storage.failNextWritePattern = new RegExp(`blob_${itemB.id}_r`);
+    await expect(
+      engine.changeMasterPassword('SenhaAntiga#11', 'SenhaNova#22')
+    ).rejects.toThrow(/rollback/i);
+
+    // Verifica que nenhum blob staged órfão sobrou e a senha antiga continua abrindo tudo
+    const reportAfterRollback = await engine.checkIntegrity();
+    expect(reportAfterRollback.healthy).toBe(true);
+    expect(reportAfterRollback.orphanBlobs).toHaveLength(0);
+
+    engine.lock();
+    await engine.unlock('SenhaAntiga#11');
+    expect(new TextDecoder().decode((await engine.decryptItemContent(itemA.id)).bytes)).toBe('Conteudo A');
+    expect(new TextDecoder().decode((await engine.decryptItemContent(itemB.id)).bytes)).toBe('Conteudo B');
+
+    // 2. Agora executa a rotação completa sem falhas
+    const { reencryptedItemsCount } = await engine.changeMasterPassword(
+      'SenhaAntiga#11',
+      'SenhaNova#22'
+    );
+    expect(reencryptedItemsCount).toBe(2);
+
+    // Bloqueia: senha antiga não abre mais; senha nova abre e decifra ambos os itens
+    engine.lock();
+    await expect(engine.unlock('SenhaAntiga#11')).rejects.toThrow();
+    await engine.unlock('SenhaNova#22');
+
+    expect(new TextDecoder().decode((await engine.decryptItemContent(itemA.id)).bytes)).toBe('Conteudo A');
+    expect(new TextDecoder().decode((await engine.decryptItemContent(itemB.id)).bytes)).toBe('Conteudo B');
+
+    const finalIntegrity = await engine.checkIntegrity();
+    expect(finalIntegrity.healthy).toBe(true);
+  });
+
+  it('exporta e importa Backup Local Criptografado (.myvalt) com verificação SHA-256 e detecta corrupção', async () => {
+    const sourceStorage = new InMemoryStorageAdapter();
+    const sourceEngine = new VaultEngine(sourceStorage);
+
+    await sourceEngine.createVault('BackupMaster!88', FAST_ITERATIONS);
+    const item = await sourceEngine.uploadFile(
+      makeFile('chaves.txt', 'conteudo-do-backup-verificavel'),
+      null,
+      NO_THUMB_SETTINGS
+    );
+
+    const exported = await sourceEngine.exportBackup();
+    expect(exported.blobCount).toBe(1);
+    expect(exported.payloadSha256).toHaveLength(64);
+
+    // Corrompe 1 byte do pacote .myvalt -> restauração deve falhar com BackupVerificationError
+    const corruptedPackage = new Uint8Array(exported.bytes);
+    corruptedPackage[corruptedPackage.length - 1] ^= 0xff;
+    const destStorageCorrupt = new InMemoryStorageAdapter();
+    const destEngineCorrupt = new VaultEngine(destStorageCorrupt);
+    await expect(destEngineCorrupt.importBackup(corruptedPackage)).rejects.toThrow(
+      BackupVerificationError
+    );
+
+    // Importa pacote íntegro em um novo armazenamento limpo e desbloqueia
+    const destStorage = new InMemoryStorageAdapter();
+    const destEngine = new VaultEngine(destStorage);
+    const imported = await destEngine.importBackup(exported.bytes);
+    expect(imported.restoredBlobs).toBe(1);
+
+    await destEngine.unlock('BackupMaster!88');
+    const restoredContent = await destEngine.decryptItemContent(item.id);
+    expect(new TextDecoder().decode(restoredContent.bytes)).toBe('conteudo-do-backup-verificavel');
+  });
+
+  it('detecta e limpa arquivos órfãos no armazenamento', async () => {
+    const storage = new InMemoryStorageAdapter();
+    const engine = new VaultEngine(storage);
+
+    await engine.createVault('OrphanTest!99', FAST_ITERATIONS);
+    await storage.writeFile('blob_fantasma_orfao.mvb', new Uint8Array([1, 2, 3, 4]));
+
+    const report = await engine.checkIntegrity();
+    expect(report.healthy).toBe(false);
+    expect(report.orphanBlobs.map((o) => o.name)).toContain('blob_fantasma_orfao.mvb');
+
+    const cleaned = await engine.deleteOrphanFiles(report.orphanBlobs.map((o) => o.name));
+    expect(cleaned).toBe(1);
+
+    const afterClean = await engine.checkIntegrity();
+    expect(afterClean.healthy).toBe(true);
+  });
+});
