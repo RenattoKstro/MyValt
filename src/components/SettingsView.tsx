@@ -5,6 +5,7 @@ import {
   EyeOff,
   HardDrive,
   KeyRound,
+  Lock,
   LogOut,
   Moon,
   RefreshCw,
@@ -40,6 +41,7 @@ export const SettingsView: React.FC = () => {
     connectLocalVault,
     disconnectStorage,
     switchDriveMode,
+    lockVault,
   } = useVault();
 
   // Estado de alteração da Master Password
@@ -107,13 +109,24 @@ export const SettingsView: React.FC = () => {
   const cachePct = Math.min(100, Math.round((cacheUsedBytes / Math.max(1, cacheLimitBytes)) * 100));
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 pb-24 md:pb-10">
-      <div className="max-w-4xl mx-auto space-y-6 animate-fade-in-up">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">Configurações</h1>
-          <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-            Criptografia, auto-bloqueio, cache em memória, aparência e conexão com o Google Drive.
-          </p>
+    <div className="flex-1 overflow-y-auto safe-top px-4 sm:px-8 py-5 sm:py-6 pb-32 md:pb-12">
+      <div className="max-w-5xl mx-auto space-y-5 sm:space-y-6 animate-fade-in-up">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h1 className="text-lg sm:text-xl font-semibold tracking-tight">Configurações</h1>
+            <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
+              Criptografia, auto-bloqueio, cache em memória, aparência e conexão com o Google Drive.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => lockVault('bloqueio rápido')}
+            className="md:hidden p-2.5 rounded-xl cursor-pointer shrink-0"
+            style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
+            aria-label="Bloquear cofre agora"
+          >
+            <Lock className="w-4 h-4" />
+          </button>
         </div>
 
         {/* 1. Alterar Master Password (Rotação com Rollback Seguro) */}

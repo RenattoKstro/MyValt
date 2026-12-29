@@ -146,7 +146,7 @@ export const UnlockScreen: React.FC = () => {
         : 'var(--safe)';
 
   return (
-    <div className="min-h-full w-full vault-ambient flex flex-col items-center justify-center px-4 py-10">
+    <div className="min-h-[100dvh] w-full vault-ambient safe-top safe-bottom flex flex-col items-center justify-center px-4 py-8 sm:py-10">
       <div className="w-full max-w-md animate-fade-in-up">
         <button
           type="button"

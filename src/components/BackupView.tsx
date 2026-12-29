@@ -4,6 +4,7 @@ import {
   Archive,
   CheckCircle2,
   Download,
+  Lock,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -22,6 +23,7 @@ export const BackupView: React.FC = () => {
     cleanupOrphans,
     exportLocalBackup,
     importLocalBackup,
+    lockVault,
     quota,
     vaultHeader,
   } = useVault();
@@ -121,14 +123,25 @@ export const BackupView: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 pb-24 md:pb-10">
-      <div className="max-w-4xl mx-auto space-y-6 animate-fade-in-up">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">Backups & Integridade</h1>
-          <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
-            Auditoria de sincronização com {storageLabel} e pacotes offline verificáveis{' '}
-            <span className="font-mono-tech">.myvault</span>.
-          </p>
+    <div className="flex-1 overflow-y-auto safe-top px-4 sm:px-8 py-5 sm:py-6 pb-32 md:pb-12">
+      <div className="max-w-5xl mx-auto space-y-5 sm:space-y-6 animate-fade-in-up">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h1 className="text-lg sm:text-xl font-semibold tracking-tight">Backups & Integridade</h1>
+            <p className="text-xs mt-1" style={{ color: 'var(--text-secondary)' }}>
+              Auditoria de sincronização com {storageLabel} e pacotes offline verificáveis{' '}
+              <span className="font-mono-tech">.myvault</span>.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => lockVault('bloqueio rápido')}
+            className="md:hidden p-2.5 rounded-xl cursor-pointer shrink-0"
+            style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
+            aria-label="Bloquear cofre agora"
+          >
+            <Lock className="w-4 h-4" />
+          </button>
         </div>
 
         {feedback && (

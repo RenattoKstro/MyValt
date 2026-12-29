@@ -104,12 +104,12 @@ export const FolderModal: React.FC<FolderModalProps> = ({ mode, onClose }) => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
       style={{ backgroundColor: 'rgba(0,0,0,0.68)', backdropFilter: 'blur(6px)' }}
       role="dialog"
       aria-modal="true"
     >
-      <div className="vault-glass-strong rounded-2xl max-w-md w-full p-6 animate-fade-in-up">
+      <div className="vault-glass-strong rounded-t-3xl sm:rounded-2xl max-w-md w-full p-6 safe-bottom max-h-[90dvh] overflow-y-auto animate-fade-in-up">
         <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-2.5">
             <div

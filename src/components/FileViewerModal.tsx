@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -48,6 +48,10 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
   const [showInfo, setShowInfo] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
 
+  // Suporte a swipe horizontal e double-tap no mobile
+  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const lastTapRef = useRef<number>(0);
+
   const currentIndex = item ? items.findIndex((it) => it.id === item.id) : -1;
   const hasPrev = currentIndex > 0;
   const hasNext = currentIndex >= 0 && currentIndex < items.length - 1;
@@ -78,7 +82,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
         setObjectUrl(res.objectUrl);
         if (isTextPreviewable(item.meta.mimeType, item.meta.name)) {
           const decoded = new TextDecoder('utf-8', { fatal: false }).decode(
-            res.bytes.subarray(0, 512 * 1024) // Limite de 512KB na preview de texto para responsividade
+            res.bytes.subarray(0, 512 * 1024)
           );
           setTextContent(decoded);
         }
@@ -97,7 +101,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
     };
   }, [engine, item]);
 
-  // Atalhos de teclado no visualizador
+  // Atalhos de teclado no visualizador (Desktop)
   useEffect(() => {
     if (!item) return;
     const onKey = (e: KeyboardEvent) => {
@@ -130,17 +134,45 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
     setTimeout(() => setCopiedText(false), 2000);
   };
 
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1 || zoom > 1.05) return;
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (!touchStartRef.current || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStartRef.current.x;
+    const dy = t.clientY - touchStartRef.current.y;
+    const elapsed = Date.now() - touchStartRef.current.time;
+    touchStartRef.current = null;
+
+    if (elapsed < 500 && Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      if (dx > 0 && hasPrev) onSelect(items[currentIndex - 1]);
+      else if (dx < 0 && hasNext) onSelect(items[currentIndex + 1]);
+    }
+  };
+
+  const handleImageTap = () => {
+    const now = Date.now();
+    if (now - lastTapRef.current < 280) {
+      setZoom((z) => (z > 1 ? 1 : 2));
+    }
+    lastTapRef.current = now;
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col"
-      style={{ backgroundColor: 'rgba(5, 8, 13, 0.94)', backdropFilter: 'blur(16px)' }}
+      className="fixed inset-0 z-50 flex flex-col safe-top safe-bottom"
+      style={{ backgroundColor: 'rgba(5, 8, 13, 0.95)', backdropFilter: 'blur(16px)' }}
       role="dialog"
       aria-modal="true"
       aria-label={`Visualizador: ${item.meta.name}`}
     >
       {/* Top Toolbar */}
       <header
-        className="h-14 px-4 flex items-center justify-between gap-3 shrink-0"
+        className="min-h-14 px-3 sm:px-4 py-2 flex items-center justify-between gap-2 sm:gap-3 shrink-0"
         style={{ borderBottom: '1px solid rgba(255,255,255,0.09)' }}
       >
         <div className="flex items-center gap-2.5 min-w-0 text-slate-100">
@@ -157,15 +189,23 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
           )}
           <div className="min-w-0">
             <div className="text-sm font-medium truncate">{item.meta.name}</div>
-            <div className="text-[11px] font-mono-tech text-slate-400 flex items-center gap-2">
+            <div className="text-[11px] font-mono-tech text-slate-400 flex items-center gap-1.5 flex-wrap">
               <span>{formatBytes(item.meta.size)}</span>
-              <span>•</span>
-              <span>Descriptografado em RAM</span>
+              <span className="hidden sm:inline">•</span>
+              <span className="hidden sm:inline">Descriptografado em RAM</span>
+              {items.length > 1 && (
+                <>
+                  <span>•</span>
+                  <span>
+                    {currentIndex + 1}/{items.length}
+                  </span>
+                </>
+              )}
               {item.isFromProtectedFolder && (
                 <>
                   <span>•</span>
-                  <span className="text-amber-400 flex items-center gap-1">
-                    <Lock className="w-3 h-3" /> Chave Isolada
+                  <span className="text-amber-400 flex items-center gap-0.5">
+                    <Lock className="w-3 h-3" /> Isolada
                   </span>
                 </>
               )}
@@ -173,24 +213,24 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {item.meta.category === 'image' && (
             <>
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
-                className="p-2 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
+                className="hidden sm:inline-flex p-2 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
                 title="Reduzir zoom (-)"
               >
                 <ZoomOut className="w-4 h-4" />
               </button>
-              <span className="text-xs font-mono-tech text-slate-400 w-11 text-center hidden sm:inline">
+              <span className="text-xs font-mono-tech text-slate-400 w-11 text-center hidden md:inline">
                 {Math.round(zoom * 100)}%
               </span>
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.min(4, +(z + 0.25).toFixed(2)))}
-                className="p-2 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
+                className="hidden sm:inline-flex p-2 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
                 title="Ampliar zoom (+)"
               >
                 <ZoomIn className="w-4 h-4" />
@@ -198,8 +238,9 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
               <button
                 type="button"
                 onClick={() => setRotation((r) => (r + 90) % 360)}
-                className="p-2 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
+                className="p-2.5 sm:p-2 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
                 title="Girar 90° (R)"
+                aria-label="Girar imagem"
               >
                 <RotateCw className="w-4 h-4" />
               </button>
@@ -210,20 +251,26 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
             <button
               type="button"
               onClick={() => void handleCopyText()}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-white/10 hover:bg-white/15 flex items-center gap-1.5 cursor-pointer"
+              className="p-2.5 sm:px-2.5 sm:py-1.5 rounded-lg text-xs font-medium text-slate-200 bg-white/10 hover:bg-white/15 flex items-center gap-1.5 cursor-pointer"
+              aria-label="Copiar texto"
             >
-              {copiedText ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{copiedText ? 'Copiado' : 'Copiar texto'}</span>
+              {copiedText ? (
+                <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+              )}
+              <span className="hidden sm:inline">{copiedText ? 'Copiado' : 'Copiar'}</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={() => setShowInfo((v) => !v)}
-            className={`p-2 rounded-lg cursor-pointer ${
+            className={`p-2.5 sm:p-2 rounded-lg cursor-pointer ${
               showInfo ? 'bg-sky-500/20 text-sky-300' : 'text-slate-300 hover:bg-white/10'
             }`}
             title="Detalhes criptográficos"
+            aria-label="Detalhes criptográficos"
           >
             <Info className="w-4 h-4" />
           </button>
@@ -232,10 +279,11 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
             id="viewer-download-decrypted-btn"
             type="button"
             onClick={() => void downloadDecryptedItem(item)}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 text-slate-950 hover:bg-sky-400 flex items-center gap-1.5 cursor-pointer"
+            className="p-2.5 sm:px-3 sm:py-1.5 rounded-lg text-xs font-semibold bg-sky-500 text-slate-950 hover:bg-sky-400 flex items-center gap-1.5 cursor-pointer"
             title="Baixar arquivo descriptografado explicitamente"
+            aria-label="Baixar descriptografado"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
             <span className="hidden sm:inline">Baixar</span>
           </button>
 
@@ -243,7 +291,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
             id="viewer-close-btn"
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
+            className="p-2.5 sm:p-2 rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
             aria-label="Fechar visualizador"
           >
             <X className="w-5 h-5" />
@@ -251,14 +299,18 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
         </div>
       </header>
 
-      {/* Main Preview Canvas */}
-      <div className="flex-1 relative flex overflow-hidden">
-        {/* Prev / Next Navigation */}
+      {/* Main Preview Canvas (with mobile swipe support) */}
+      <div
+        className="flex-1 relative flex overflow-hidden"
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+      >
+        {/* Prev / Next Navigation Buttons */}
         {hasPrev && (
           <button
             type="button"
             onClick={() => onSelect(items[currentIndex - 1])}
-            className="absolute left-3 top-1/2 -translate-y-1/2 z-20 p-2.5 rounded-full bg-black/50 text-slate-200 hover:bg-black/80 cursor-pointer border border-white/10"
+            className="hidden sm:flex absolute left-3 top-1/2 -translate-y-1/2 z-20 p-2.5 rounded-full bg-black/55 text-slate-200 hover:bg-black/80 cursor-pointer border border-white/10"
             aria-label="Arquivo anterior"
           >
             <ChevronLeft className="w-5 h-5" />
@@ -268,16 +320,16 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
           <button
             type="button"
             onClick={() => onSelect(items[currentIndex + 1])}
-            className="absolute right-3 top-1/2 -translate-y-1/2 z-20 p-2.5 rounded-full bg-black/50 text-slate-200 hover:bg-black/80 cursor-pointer border border-white/10"
+            className="hidden sm:flex absolute right-3 top-1/2 -translate-y-1/2 z-20 p-2.5 rounded-full bg-black/55 text-slate-200 hover:bg-black/80 cursor-pointer border border-white/10"
             aria-label="Próximo arquivo"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
         )}
 
-        <div className="flex-1 flex items-center justify-center p-4 sm:p-8 overflow-auto">
+        <div className="flex-1 flex items-center justify-center p-3 sm:p-8 overflow-auto">
           {loading ? (
-            <div className="text-center max-w-xs w-full">
+            <div className="text-center max-w-xs w-full px-4">
               <Loader2 className="w-8 h-8 text-sky-400 animate-spin mx-auto mb-3" />
               <div className="text-sm font-medium text-slate-200">
                 Descriptografando sob demanda...
@@ -305,6 +357,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
                 <img
                   src={objectUrl}
                   alt={item.meta.name}
+                  onClick={handleImageTap}
                   className="max-h-full max-w-full object-contain rounded-lg select-none transition-transform duration-150"
                   style={{
                     transform: `scale(${zoom}) rotate(${rotation}deg)`,
@@ -343,7 +396,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
               )}
 
               {isText && textContent !== null && (
-                <div className="w-full max-w-4xl h-full overflow-auto rounded-xl bg-[#0d1117] border border-white/10 p-5">
+                <div className="w-full max-w-4xl h-full overflow-auto rounded-xl bg-[#0d1117] border border-white/10 p-4 sm:p-5">
                   <pre className="font-mono-tech text-xs sm:text-[13px] leading-relaxed text-slate-200 whitespace-pre-wrap break-words m-0">
                     {textContent}
                   </pre>
@@ -368,7 +421,7 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
                     <button
                       type="button"
                       onClick={() => void downloadDecryptedItem(item)}
-                      className="px-4 py-2 rounded-xl text-xs font-semibold bg-sky-500 text-slate-950 inline-flex items-center gap-1.5 cursor-pointer"
+                      className="px-4 py-2.5 rounded-xl text-xs font-semibold bg-sky-500 text-slate-950 inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
                       Baixar descriptografado ({formatBytes(item.meta.size)})
@@ -379,67 +432,112 @@ export const FileViewerModal: React.FC<FileViewerModalProps> = ({
           ) : null}
         </div>
 
-        {/* Cryptographic Metadata Drawer */}
+        {/* Cryptographic Metadata Panel: Bottom Sheet on mobile, Side Drawer on md+ desktop */}
         {showInfo && (
-          <aside className="w-80 shrink-0 bg-[#0c1018] border-l border-white/10 p-5 overflow-y-auto text-xs text-slate-300 space-y-4">
-            <h3 className="text-sm font-semibold text-slate-100">Metadados Criptográficos</h3>
+          <>
+            <div
+              className="md:hidden fixed inset-0 z-20 bg-black/50"
+              onClick={() => setShowInfo(false)}
+            />
+            <aside className="fixed md:static inset-x-0 bottom-0 md:inset-auto z-30 md:z-auto w-full md:w-80 max-h-[68dvh] md:max-h-none rounded-t-3xl md:rounded-none shrink-0 bg-[#0c1018] border-t md:border-t-0 md:border-l border-white/15 p-5 safe-bottom overflow-y-auto text-xs text-slate-300 space-y-4">
+              <div className="w-10 h-1 rounded-full bg-white/20 mx-auto md:hidden" />
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">Metadados Criptográficos</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowInfo(false)}
+                  className="md:hidden p-1.5 rounded-lg text-slate-400 cursor-pointer"
+                  aria-label="Fechar metadados"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-            <dl className="space-y-3">
-              <div>
-                <dt className="text-slate-500 mb-0.5">Nome original (local)</dt>
-                <dd className="break-all font-medium text-slate-200">{item.meta.name}</dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 mb-0.5">Blob opaco no armazenamento</dt>
-                <dd className="font-mono-tech text-[11px] text-sky-300 break-all">
-                  {item.blobFileName}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 mb-0.5">Tipo MIME</dt>
-                <dd className="font-mono-tech text-[11px]">{item.meta.mimeType}</dd>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
+              <dl className="space-y-3">
                 <div>
-                  <dt className="text-slate-500 mb-0.5">Tamanho real</dt>
-                  <dd className="font-mono-tech">{formatBytes(item.meta.size)}</dd>
+                  <dt className="text-slate-500 mb-0.5">Nome original (local)</dt>
+                  <dd className="break-all font-medium text-slate-200">{item.meta.name}</dd>
                 </div>
                 <div>
-                  <dt className="text-slate-500 mb-0.5">Ciphertext</dt>
-                  <dd className="font-mono-tech">{formatBytes(item.encryptedSize)}</dd>
-                </div>
-              </div>
-              {item.meta.width && item.meta.height && (
-                <div>
-                  <dt className="text-slate-500 mb-0.5">Dimensões</dt>
-                  <dd className="font-mono-tech">
-                    {item.meta.width} × {item.meta.height} px
+                  <dt className="text-slate-500 mb-0.5">Blob opaco no armazenamento</dt>
+                  <dd className="font-mono-tech text-[11px] text-sky-300 break-all">
+                    {item.blobFileName}
                   </dd>
                 </div>
-              )}
-              <div>
-                <dt className="text-slate-500 mb-0.5">SHA-256 do Ciphertext</dt>
-                <dd className="font-mono-tech text-[10px] break-all text-emerald-300 bg-white/5 p-2 rounded-lg">
-                  {item.sha256Ciphertext}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-slate-500 mb-0.5">Enviado em</dt>
-                <dd>{formatDateTime(item.createdAt)}</dd>
-              </div>
-            </dl>
+                <div>
+                  <dt className="text-slate-500 mb-0.5">Tipo MIME</dt>
+                  <dd className="font-mono-tech text-[11px]">{item.meta.mimeType}</dd>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <dt className="text-slate-500 mb-0.5">Tamanho real</dt>
+                    <dd className="font-mono-tech">{formatBytes(item.meta.size)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500 mb-0.5">Ciphertext</dt>
+                    <dd className="font-mono-tech">{formatBytes(item.encryptedSize)}</dd>
+                  </div>
+                </div>
+                {item.meta.width && item.meta.height && (
+                  <div>
+                    <dt className="text-slate-500 mb-0.5">Dimensões</dt>
+                    <dd className="font-mono-tech">
+                      {item.meta.width} × {item.meta.height} px
+                    </dd>
+                  </div>
+                )}
+                <div>
+                  <dt className="text-slate-500 mb-0.5">SHA-256 do Ciphertext</dt>
+                  <dd className="font-mono-tech text-[10px] break-all text-emerald-300 bg-white/5 p-2 rounded-lg">
+                    {item.sha256Ciphertext}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500 mb-0.5">Enviado em</dt>
+                  <dd>{formatDateTime(item.createdAt)}</dd>
+                </div>
+              </dl>
 
-            <div className="rounded-xl p-3 bg-white/5 border border-white/10 flex items-start gap-2">
-              <ShieldOff className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-              <div className="text-[11px] text-slate-400 leading-relaxed">
-                <strong className="text-slate-200 block">Compartilhamento desativado</strong>
-                Links públicos externos são desativados por padrão para preservar o modelo
-                zero-knowledge.
+              <div className="rounded-xl p-3 bg-white/5 border border-white/10 flex items-start gap-2">
+                <ShieldOff className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                <div className="text-[11px] text-slate-400 leading-relaxed">
+                  <strong className="text-slate-200 block">Compartilhamento desativado</strong>
+                  Links públicos externos são desativados por padrão para preservar o modelo
+                  zero-knowledge.
+                </div>
               </div>
-            </div>
-          </aside>
+            </aside>
+          </>
         )}
       </div>
+
+      {/* Mobile Prev / Next Footer Bar when multiple files exist */}
+      {items.length > 1 && (
+        <footer
+          className="sm:hidden px-4 py-2 flex items-center justify-between text-xs text-slate-300 shrink-0"
+          style={{ borderTop: '1px solid rgba(255,255,255,0.08)' }}
+        >
+          <button
+            type="button"
+            disabled={!hasPrev}
+            onClick={() => hasPrev && onSelect(items[currentIndex - 1])}
+            className="px-3 py-2 rounded-xl bg-white/5 flex items-center gap-1 disabled:opacity-30 cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            Anterior
+          </button>
+          <span className="text-[11px] text-slate-400">Deslize para navegar</span>
+          <button
+            type="button"
+            disabled={!hasNext}
+            onClick={() => hasNext && onSelect(items[currentIndex + 1])}
+            className="px-3 py-2 rounded-xl bg-white/5 flex items-center gap-1 disabled:opacity-30 cursor-pointer"
+          >
+            Próximo
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </footer>
+      )}
     </div>
   );
 };

@@ -28,8 +28,8 @@ export const UploadQueuePanel: React.FC = () => {
 
   return (
     <div
-      className={`fixed bottom-16 md:bottom-4 right-4 z-30 transition-all ${
-        expanded ? 'w-[calc(100vw-2rem)] max-w-sm' : 'w-auto'
+      className={`fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] md:bottom-4 right-3 md:right-4 z-30 transition-all ${
+        expanded ? 'w-[calc(100vw-1.5rem)] max-w-sm' : 'w-auto'
       }`}
     >
       <div className="vault-glass-strong rounded-2xl overflow-hidden">

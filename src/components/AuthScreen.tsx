@@ -92,7 +92,7 @@ export const AuthScreen: React.FC = () => {
       : clientIdInput.trim();
 
   return (
-    <div className="min-h-full w-full vault-ambient flex flex-col justify-between px-4 py-8 sm:px-6">
+    <div className="min-h-[100dvh] w-full vault-ambient safe-top safe-bottom flex flex-col justify-between px-4 py-6 sm:py-8 sm:px-6">
       {/* Top minimal bar */}
       <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
         <div className="flex items-center gap-2.5">
