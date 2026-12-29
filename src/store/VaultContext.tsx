@@ -7,7 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { generateId } from '../crypto/cryptoService';
-import { VaultEngine } from '../services/vaultEngine';
+import { HEADER_FILE_NAME, VaultEngine } from '../services/vaultEngine';
 import { GoogleDriveAdapter } from '../storage/googleDriveAdapter';
 import { LocalIndexedDbAdapter } from '../storage/localIndexedDbAdapter';
 import type { VaultStorageAdapter } from '../storage/storageAdapter';
@@ -64,6 +64,7 @@ interface VaultContextValue {
   engine: VaultEngine;
   stage: ConnectionStage;
   isRestoringSession: boolean;
+  isSyncing: boolean;
   backendType: StorageBackendType;
   storageLabel: string;
   account: GoogleAccountInfo | null;
@@ -100,6 +101,7 @@ interface VaultContextValue {
   ) => Promise<void>;
   disconnectStorage: () => Promise<void>;
   refreshVaultPresence: () => Promise<void>;
+  syncVault: (options?: { silent?: boolean }) => Promise<{ updated: boolean; addedItems: number }>;
 
   // Cofre (criar / desbloquear / recuperar / bloquear)
   createVault: (masterPassword: string) => Promise<string>;
@@ -161,6 +163,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isRestoringSession, setIsRestoringSession] = useState<boolean>(
     () => settings.rememberConnection && settings.hasConnectedBefore
   );
+  const [isSyncing, setIsSyncing] = useState(false);
   const [backendType, setBackendType] = useState<StorageBackendType>('local');
   const [storageLabel, setStorageLabel] = useState<string>(localAdapter.storageLabel);
   const [account, setAccount] = useState<GoogleAccountInfo | null>(null);
@@ -184,6 +187,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [operations, setOperations] = useState<QueueOperation[]>([]);
   const [logs, setLogs] = useState<OperationLogEntry[]>([]);
   const abortControllersRef = useRef(new Map<string, AbortController>());
+  const lastRemoteSyncAttemptRef = useRef<number>(0);
 
   const bump = useCallback(
     (folderOverride?: string | null | 'ALL') => {
@@ -283,6 +287,40 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [engine, refreshVaultPresence, refreshQuota, bump]
   );
 
+  const syncVault = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!engine.isUnlocked) return { updated: false, addedItems: 0 };
+      setIsSyncing(true);
+      lastRemoteSyncAttemptRef.current = Date.now();
+      try {
+        const res = await engine.syncFromRemote();
+        setVaultHeader(engine.getHeader());
+        bump();
+        if (res.updated) {
+          await refreshQuota();
+          addLog(
+            'success',
+            res.addedItems > 0
+              ? `Cofre sincronizado: ${res.addedItems} novo(s) arquivo(s) recebido(s) do armazenamento.`
+              : 'Cofre sincronizado com a versão mais recente do armazenamento.'
+          );
+        } else if (!options?.silent) {
+          addLog('info', 'Cofre já está sincronizado com a versão mais recente.');
+        }
+        return { updated: res.updated, addedItems: res.addedItems };
+      } catch (err) {
+        if (!options?.silent) {
+          const msg = err instanceof Error ? err.message : String(err);
+          addLog('error', 'Falha ao sincronizar com o armazenamento', msg);
+        }
+        throw err;
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [engine, bump, refreshQuota, addLog]
+  );
+
   // Auto-reconexão na inicialização (evita pedir conexão do Drive/Local toda vez)
   const autoConnectRanRef = useRef(false);
   useEffect(() => {
@@ -311,6 +349,14 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             user = await driveAdapter.trySilentSignIn(settings.lastGoogleEmail);
           }
           if (user && !cancelled) {
+            const detected = await driveAdapter.detectAndSwitchToExistingVault(HEADER_FILE_NAME);
+            if (detected.switched) {
+              updateSettings({ driveStorageMode: detected.mode });
+              addLog(
+                'info',
+                `Cofre existente detectado automaticamente em ${driveAdapter.storageLabel}.`
+              );
+            }
             await attachAdapter(driveAdapter);
             updateSettings({ lastGoogleEmail: user.email });
             addLog('info', `Sessão Google Drive restaurada automaticamente (${user.email}).`);
@@ -356,13 +402,27 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       driveAdapter.configure(effectiveClientId, settings.driveStorageMode);
       const loginHint = prompt === '' ? settings.lastGoogleEmail || undefined : undefined;
       const user = await driveAdapter.signIn(prompt, loginHint);
+
+      // Auto-detecção entre PC e celular: se não houver cofre no modo atual,
+      // verifica automaticamente o outro espaço (appDataFolder <-> MyVault_Vault)
+      const detected = await driveAdapter.detectAndSwitchToExistingVault(HEADER_FILE_NAME);
+      const effectiveMode = detected.mode;
+
       await attachAdapter(driveAdapter);
       updateSettings({
         googleClientId: effectiveClientId,
         preferredBackend: 'google-drive',
+        driveStorageMode: effectiveMode,
         hasConnectedBefore: true,
         lastGoogleEmail: user.email,
       });
+
+      if (detected.switched) {
+        addLog(
+          'info',
+          `Cofre existente localizado automaticamente em ${driveAdapter.storageLabel}.`
+        );
+      }
       addLog('success', `Google Drive conectado como ${user.email} (${driveAdapter.storageLabel}).`);
     },
     [
@@ -405,7 +465,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [engine, updateSettings, bump, addLog]);
 
   // ---------------------------------------------------------------------------
-  // Auto-Lock por inatividade, troca de aba e atalhos globais (Ctrl+Shift+L / D)
+  // Auto-Lock por inatividade, auto-sync ao voltar para a aba e atalhos globais
   // ---------------------------------------------------------------------------
   const lastActivityRef = useRef<number>(Date.now());
 
@@ -436,12 +496,21 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }, 5000);
 
+    const triggerBackgroundSync = () => {
+      if (backendType !== 'google-drive') return;
+      if (Date.now() - lastRemoteSyncAttemptRef.current < 10_000) return;
+      void syncVault({ silent: true }).catch(() => {});
+    };
+
     const onVisibility = () => {
       if (document.hidden && (settings.lockOnTabHide || settings.autoLockMinutes === 0)) {
         lockVault('aba ocultada / troca de janela');
+      } else if (!document.hidden) {
+        triggerBackgroundSync();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', triggerBackgroundSync);
 
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
@@ -458,14 +527,17 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       for (const ev of events) window.removeEventListener(ev, markActive);
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', triggerBackgroundSync);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [
     stage,
+    backendType,
     settings.autoLockMinutes,
     settings.lockOnTabHide,
     settings.discreteMode,
     lockVault,
+    syncVault,
     updateSettings,
   ]);
 
@@ -976,18 +1048,32 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateSettings({ driveStorageMode: mode });
       if (backendType === 'google-drive') {
         driveAdapter.configure(settings.googleClientId, mode);
-        await driveAdapter.signIn('consent');
-        await attachAdapter(driveAdapter);
+        try {
+          await driveAdapter.ensureReady();
+          await attachAdapter(driveAdapter);
+        } catch {
+          await driveAdapter.signIn('consent', settings.lastGoogleEmail || undefined);
+          await attachAdapter(driveAdapter);
+        }
         addLog('info', `Modo de armazenamento Google Drive alterado para: ${driveAdapter.storageLabel}.`);
       }
     },
-    [backendType, driveAdapter, settings.googleClientId, updateSettings, attachAdapter, addLog]
+    [
+      backendType,
+      driveAdapter,
+      settings.googleClientId,
+      settings.lastGoogleEmail,
+      updateSettings,
+      attachAdapter,
+      addLog,
+    ]
   );
 
   const value: VaultContextValue = {
     engine,
     stage,
     isRestoringSession,
+    isSyncing,
     backendType,
     storageLabel,
     account,
@@ -1014,6 +1100,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     connectGoogleDrive,
     disconnectStorage,
     refreshVaultPresence,
+    syncVault,
     createVault,
     unlockVault,
     recoverVault,

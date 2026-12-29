@@ -18,6 +18,7 @@ import {
   Lock,
   Music,
   Pencil,
+  RefreshCw,
   Search,
   Trash2,
   Unlock,
@@ -154,6 +155,8 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     engine,
     settings,
     updateSettings,
+    isSyncing,
+    syncVault,
     selectedFolderId,
     setSelectedFolderId,
     folders,
@@ -378,6 +381,24 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {/* Sync now button */}
+            <button
+              id="topbar-sync-btn"
+              type="button"
+              disabled={isSyncing}
+              onClick={() => void syncVault().catch(() => {})}
+              className="px-2.5 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+              title="Sincronizar agora com o armazenamento (buscar novos arquivos enviados de outro dispositivo)"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span className="hidden lg:inline">{isSyncing ? 'Sincronizando...' : 'Sincronizar'}</span>
+            </button>
+
             {/* Discrete Mode toggle */}
             <button
               id="toggle-discrete-mode-btn"

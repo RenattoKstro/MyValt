@@ -158,11 +158,9 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
   }
 
   private getScope(): string {
-    const driveScope =
-      this.storageMode === 'appdata'
-        ? 'https://www.googleapis.com/auth/drive.appdata'
-        : 'https://www.googleapis.com/auth/drive.file';
-    return `${driveScope} openid email profile`;
+    // Solicita ambos os escopos restritos ao app (drive.appdata + drive.file) para permitir
+    // auto-detecção do cofre entre PC e celular sem nunca acessar outros arquivos do usuário.
+    return 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file openid email profile';
   }
 
   private saveSessionCache(): void {
@@ -371,7 +369,8 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
     const token = await this.ensureToken();
     const headers = new Headers(init?.headers);
     headers.set('Authorization', `Bearer ${token}`);
-    const resp = await fetch(url, { ...init, headers });
+    // Evita cache HTTP do navegador (especialmente Safari/Chrome mobile) ao ler manifesto/cabeçalho
+    const resp = await fetch(url, { ...init, headers, cache: 'no-store' });
     if (resp.status === 401) {
       this.accessToken = null;
       this.tokenExpiresAt = 0;
@@ -381,8 +380,15 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
     return resp;
   }
 
-  private getSpaceParam(): string {
-    return this.storageMode === 'appdata' ? 'appDataFolder' : 'drive';
+  public clearCache(): void {
+    this.fileIdCache.clear();
+    if (this.storageMode === 'folder') {
+      this.managedFolderId = null;
+    }
+  }
+
+  private getSpaceParam(mode: DriveStorageMode = this.storageMode): string {
+    return mode === 'appdata' ? 'appDataFolder' : 'drive';
   }
 
   private getParentId(): string {
@@ -393,20 +399,110 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
     return this.managedFolderId;
   }
 
-  public async ensureReady(): Promise<void> {
-    await this.ensureToken();
-    if (this.storageMode === 'appdata') return;
-    if (this.managedFolderId) return;
-
+  /**
+   * Localiza a pasta `MyVault_Vault` existente sem criar uma nova.
+   * Se houver pastas duplicadas com o mesmo nome, prioriza a que já contém o cabeçalho do cofre.
+   */
+  private async findManagedFolderId(headerFileName = 'myvault.header.json'): Promise<string | null> {
     const query = `name='${MANAGED_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false`;
-    const searchUrl = `${DRIVE_API_BASE}/files?spaces=drive&q=${encodeURIComponent(query)}&fields=files(id,name)&pageSize=5`;
+    const searchUrl = `${DRIVE_API_BASE}/files?spaces=drive&q=${encodeURIComponent(query)}&orderBy=createdTime%20asc&fields=files(id,name,modifiedTime)&pageSize=10`;
     const resp = await this.authorizedFetch(searchUrl);
     if (!resp.ok) {
       throw new Error(`Erro ao localizar pasta ${MANAGED_FOLDER_NAME} (${resp.status}).`);
     }
     const data = (await resp.json()) as { files?: Array<{ id: string; name: string }> };
-    if (data.files && data.files.length > 0) {
-      this.managedFolderId = data.files[0].id;
+    const folders = data.files ?? [];
+    if (folders.length === 0) return null;
+    if (folders.length === 1) return folders[0].id;
+
+    // Se existirem múltiplas pastas MyVault_Vault (ex.: criadas em paralelo), escolhe a que contém o cofre
+    for (const folder of folders) {
+      const checkQuery = `name='${headerFileName.replace(/'/g, "\\'")}' and '${folder.id}' in parents and trashed=false`;
+      const checkUrl = `${DRIVE_API_BASE}/files?spaces=drive&q=${encodeURIComponent(checkQuery)}&fields=files(id)&pageSize=1`;
+      const checkResp = await this.authorizedFetch(checkUrl);
+      if (checkResp.ok) {
+        const checkJson = (await checkResp.json()) as { files?: Array<{ id: string }> };
+        if ((checkJson.files?.length ?? 0) > 0) {
+          return folder.id;
+        }
+      }
+    }
+    return folders[0].id;
+  }
+
+  /**
+   * Verifica se já existe um cofre no espaço atual; se não existir, verifica automaticamente
+   * o outro espaço do Drive (`appDataFolder` <-> `MyVault_Vault`) para evitar que PC e celular
+   * abram cofres separados por engano.
+   */
+  public async detectAndSwitchToExistingVault(
+    headerFileName: string
+  ): Promise<{ mode: DriveStorageMode; switched: boolean; found: boolean }> {
+    await this.ensureToken();
+
+    // 1. Verifica no modo atual (sem criar pasta vazia à toa)
+    const existsInCurrent = await this.checkHeaderInMode(this.storageMode, headerFileName);
+    if (existsInCurrent) {
+      return { mode: this.storageMode, switched: false, found: true };
+    }
+
+    // 2. Verifica no outro modo do Google Drive
+    const otherMode: DriveStorageMode = this.storageMode === 'appdata' ? 'folder' : 'appdata';
+    try {
+      const existsInOther = await this.checkHeaderInMode(otherMode, headerFileName);
+      if (existsInOther) {
+        this.storageMode = otherMode;
+        this.managedFolderId = null;
+        this.fileIdCache.clear();
+        await this.ensureReady();
+        this.saveSessionCache();
+        return { mode: otherMode, switched: true, found: true };
+      }
+    } catch {
+      // Se o token antigo só tiver um dos escopos, ignora sem quebrar o login
+    }
+
+    return { mode: this.storageMode, switched: false, found: false };
+  }
+
+  private async checkHeaderInMode(
+    mode: DriveStorageMode,
+    headerFileName: string
+  ): Promise<boolean> {
+    const safeName = headerFileName.replace(/'/g, "\\'");
+    if (mode === 'appdata') {
+      const query = `name='${safeName}' and 'appDataFolder' in parents and trashed=false`;
+      const url = `${DRIVE_API_BASE}/files?spaces=appDataFolder&q=${encodeURIComponent(query)}&fields=files(id)&pageSize=1`;
+      const resp = await this.authorizedFetch(url);
+      if (!resp.ok) return false;
+      const json = (await resp.json()) as { files?: Array<{ id: string }> };
+      return (json.files?.length ?? 0) > 0;
+    }
+
+    const folderId = await this.findManagedFolderId(headerFileName);
+    if (!folderId) return false;
+    const query = `name='${safeName}' and '${folderId}' in parents and trashed=false`;
+    const url = `${DRIVE_API_BASE}/files?spaces=drive&q=${encodeURIComponent(query)}&fields=files(id)&pageSize=1`;
+    const resp = await this.authorizedFetch(url);
+    if (!resp.ok) return false;
+    const json = (await resp.json()) as { files?: Array<{ id: string }> };
+    if ((json.files?.length ?? 0) > 0) {
+      if (this.storageMode === 'folder') {
+        this.managedFolderId = folderId;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  public async ensureReady(): Promise<void> {
+    await this.ensureToken();
+    if (this.storageMode === 'appdata') return;
+    if (this.managedFolderId) return;
+
+    const existingId = await this.findManagedFolderId();
+    if (existingId) {
+      this.managedFolderId = existingId;
       return;
     }
 
@@ -425,10 +521,10 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
     this.managedFolderId = created.id;
   }
 
-  private async resolveFileId(name: string): Promise<string | null> {
-    const cached = this.fileIdCache.get(name);
-    if (cached) return cached;
-
+  /**
+   * Consulta todos os IDs com o mesmo nome ordenados do mais recente para o mais antigo.
+   */
+  private async findFileIdsByName(name: string): Promise<string[]> {
     await this.ensureReady();
     const safeName = name.replace(/'/g, "\\'");
     const parentClause =
@@ -436,30 +532,48 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
         ? `'appDataFolder' in parents`
         : `'${this.getParentId()}' in parents`;
     const query = `name='${safeName}' and ${parentClause} and trashed=false`;
-    const url = `${DRIVE_API_BASE}/files?spaces=${this.getSpaceParam()}&q=${encodeURIComponent(query)}&fields=files(id,name)&pageSize=1`;
+    const url = `${DRIVE_API_BASE}/files?spaces=${this.getSpaceParam()}&q=${encodeURIComponent(query)}&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime)&pageSize=10`;
 
     const resp = await this.authorizedFetch(url);
     if (!resp.ok) {
       throw new Error(`Erro ao consultar arquivo no Google Drive (${resp.status}).`);
     }
     const json = (await resp.json()) as { files?: Array<{ id: string }> };
-    const id = json.files?.[0]?.id ?? null;
-    if (id) this.fileIdCache.set(name, id);
-    return id;
+    return (json.files ?? []).map((f) => f.id);
   }
 
-  public async fileExists(name: string): Promise<boolean> {
-    return (await this.resolveFileId(name)) !== null;
+  private async resolveFileId(name: string, bypassCache = false): Promise<string | null> {
+    if (!bypassCache) {
+      const cached = this.fileIdCache.get(name);
+      if (cached) return cached;
+    }
+
+    const ids = await this.findFileIdsByName(name);
+    const newestId = ids[0] ?? null;
+    if (newestId) {
+      this.fileIdCache.set(name, newestId);
+    } else {
+      this.fileIdCache.delete(name);
+    }
+    return newestId;
+  }
+
+  public async fileExists(name: string, options?: { bypassCache?: boolean }): Promise<boolean> {
+    return (await this.resolveFileId(name, options?.bypassCache ?? false)) !== null;
   }
 
   public async readFile(name: string, options?: TransferOptions): Promise<Uint8Array | null> {
-    const fileId = await this.resolveFileId(name);
+    const fileId = await this.resolveFileId(name, options?.bypassCache ?? false);
     if (!fileId) return null;
 
     const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?alt=media`;
     const resp = await this.authorizedFetch(url, { signal: options?.signal });
     if (resp.status === 404) {
       this.fileIdCache.delete(name);
+      // Tenta re-resolver 1 vez caso o ID antigo em cache tenha sido substituído
+      if (!options?.bypassCache) {
+        return this.readFile(name, { ...options, bypassCache: true });
+      }
       return null;
     }
     if (!resp.ok) {
@@ -499,6 +613,9 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
   /**
    * Envia ou atualiza um arquivo criptografado usando XMLHttpRequest para fornecer
    * progresso real por arquivo e cancelamento imediato via AbortSignal.
+   *
+   * Para arquivos de metadados críticos (`bypassCache`), busca sempre no Drive e
+   * limpa eventuais cópias duplicadas antigas para manter uma única fonte da verdade.
    */
   public async writeFile(
     name: string,
@@ -507,8 +624,18 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
   ): Promise<string> {
     await this.ensureReady();
     const token = await this.ensureToken();
-    const existingId = await this.resolveFileId(name);
     const mimeType = options?.mimeType ?? 'application/octet-stream';
+
+    let existingId: string | null = null;
+    let duplicateIds: string[] = [];
+
+    if (options?.bypassCache) {
+      const ids = await this.findFileIdsByName(name);
+      existingId = ids[0] ?? null;
+      duplicateIds = ids.slice(1);
+    } else {
+      existingId = await this.resolveFileId(name, false);
+    }
 
     if (existingId) {
       const url = `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(existingId)}?uploadType=media&fields=id`;
@@ -520,8 +647,17 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
         new Blob([toArrayBuffer(data)], { type: mimeType }),
         options
       );
-      this.fileIdCache.set(name, id);
-      return id;
+      const finalId = id || existingId;
+      this.fileIdCache.set(name, finalId);
+
+      // Remove cópias duplicadas mais antigas (se existirem) para evitar leitura inconsistente entre dispositivos
+      for (const dupId of duplicateIds) {
+        await this.authorizedFetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(dupId)}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+      }
+
+      return finalId;
     }
 
     const boundary = `myvault_boundary_${Date.now()}_${Math.random().toString(36).slice(2)}`;
@@ -543,7 +679,7 @@ export class GoogleDriveAdapter implements VaultStorageAdapter {
       multipartBody,
       options
     );
-    this.fileIdCache.set(name, id);
+    if (id) this.fileIdCache.set(name, id);
     return id;
   }
 

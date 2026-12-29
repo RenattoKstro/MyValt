@@ -194,4 +194,59 @@ describe('VaultEngine — Zero-Knowledge, Cofre Aninhado, Rotação com Rollback
     const afterClean = await engine.checkIntegrity();
     expect(afterClean.healthy).toBe(true);
   });
+
+  it('sincroniza novos arquivos entre computador e celular e faz merge seguro em envios concorrentes', async () => {
+    const sharedCloud = new InMemoryStorageAdapter();
+    const pcEngine = new VaultEngine(sharedCloud);
+    const mobileEngine = new VaultEngine(sharedCloud);
+
+    // 1. PC cria o cofre e envia a foto 1
+    await pcEngine.createVault('MultiDevice!2026', FAST_ITERATIONS);
+    const foto1 = await pcEngine.uploadFile(
+      makeFile('foto-pc-1.jpg', 'bytes-foto-1', 'image/jpeg'),
+      null,
+      NO_THUMB_SETTINGS
+    );
+
+    // 2. Celular desbloqueia o mesmo cofre e vê a foto 1 imediatamente
+    await mobileEngine.unlock('MultiDevice!2026');
+    expect(mobileEngine.getAccessibleItems('ALL').map((i) => i.id)).toEqual([foto1.id]);
+
+    // 3. Enquanto o celular continua aberto, o PC envia a foto 2
+    const foto2 = await pcEngine.uploadFile(
+      makeFile('foto-pc-2.jpg', 'bytes-foto-2', 'image/jpeg'),
+      null,
+      NO_THUMB_SETTINGS
+    );
+
+    // Celular executa syncFromRemote() e recebe a foto 2
+    const syncRes = await mobileEngine.syncFromRemote();
+    expect(syncRes.updated).toBe(true);
+    expect(syncRes.addedItems).toBe(1);
+    expect(mobileEngine.getAccessibleItems('ALL').map((i) => i.id)).toEqual([foto1.id, foto2.id]);
+
+    // 4. Envio concorrente: PC envia foto 3 e celular (sem sincronizar antes) envia foto 4
+    const foto3 = await pcEngine.uploadFile(
+      makeFile('foto-pc-3.jpg', 'bytes-foto-3', 'image/jpeg'),
+      null,
+      NO_THUMB_SETTINGS
+    );
+    const foto4 = await mobileEngine.uploadFile(
+      makeFile('foto-celular-4.jpg', 'bytes-foto-4', 'image/jpeg'),
+      null,
+      NO_THUMB_SETTINGS
+    );
+
+    // O merge anti-sobrescrita garante que AMBAS (foto 3 e foto 4) foram preservadas!
+    expect(mobileEngine.getAccessibleItems('ALL').map((i) => i.id)).toEqual([
+      foto1.id,
+      foto2.id,
+      foto4.id,
+      foto3.id,
+    ]);
+
+    await pcEngine.syncFromRemote();
+    const pcIds = new Set(pcEngine.getAccessibleItems('ALL').map((i) => i.id));
+    expect(pcIds).toEqual(new Set([foto1.id, foto2.id, foto3.id, foto4.id]));
+  });
 });

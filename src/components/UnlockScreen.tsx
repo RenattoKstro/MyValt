@@ -5,6 +5,7 @@ import {
   EyeOff,
   KeyRound,
   Lock,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Upload,
@@ -17,7 +18,9 @@ type UnlockTab = 'password' | 'recovery';
 export const UnlockScreen: React.FC = () => {
   const {
     account,
+    backendType,
     storageLabel,
+    settings,
     hasExistingVault,
     vaultHeader,
     createVault,
@@ -25,6 +28,7 @@ export const UnlockScreen: React.FC = () => {
     recoverVault,
     importLocalBackup,
     disconnectStorage,
+    switchDriveMode,
   } = useVault();
 
   const [tab, setTab] = useState<UnlockTab>('password');
@@ -190,7 +194,7 @@ export const UnlockScreen: React.FC = () => {
 
           {/* Storage context */}
           <div
-            className="mb-5 rounded-xl px-3.5 py-2.5 text-xs flex items-center justify-between"
+            className="mb-5 rounded-xl px-3.5 py-2.5 text-xs flex items-center justify-between gap-2"
             style={{
               backgroundColor: 'var(--bg-subtle)',
               border: '1px solid var(--border-subtle)',
@@ -199,11 +203,58 @@ export const UnlockScreen: React.FC = () => {
           >
             <span className="truncate">{storageLabel}</span>
             {vaultHeader && (
-              <span className="font-mono-tech text-[11px] shrink-0 ml-2" style={{ color: 'var(--text-muted)' }}>
-                {(vaultHeader.kdf.iterations / 1000).toFixed(0)}k PBKDF2
+              <span
+                className="font-mono-tech text-[11px] shrink-0"
+                style={{ color: 'var(--text-muted)' }}
+                title={`Vault ID: ${vaultHeader.vaultId}`}
+              >
+                #{vaultHeader.vaultId.slice(0, 8)} • v{vaultHeader.manifestVersion}
               </span>
             )}
           </div>
+
+          {!hasExistingVault && backendType === 'google-drive' && (
+            <div
+              className="mb-5 rounded-xl p-3.5 text-xs space-y-2"
+              style={{
+                backgroundColor: 'var(--warn-soft)',
+                border: '1px solid var(--warn)',
+              }}
+            >
+              <p className="leading-relaxed">
+                Nenhum cofre encontrado em <strong>{storageLabel}</strong>. Se você já criou seu
+                cofre em outro dispositivo usando{' '}
+                <strong>
+                  {settings.driveStorageMode === 'appdata' ? 'Pasta MyVault_Vault' : 'appDataFolder'}
+                </strong>
+                , verifique o outro espaço antes de criar um cofre novo:
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setError(null);
+                  setBusy(true);
+                  const nextMode = settings.driveStorageMode === 'appdata' ? 'folder' : 'appdata';
+                  void switchDriveMode(nextMode)
+                    .catch((err) =>
+                      setError(err instanceof Error ? err.message : 'Erro ao trocar espaço do Drive.')
+                    )
+                    .finally(() => setBusy(false));
+                }}
+                className="px-3 py-1.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  border: '1px solid var(--border-strong)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <RefreshCw className="w-3 h-3" />
+                Verificar em{' '}
+                {settings.driveStorageMode === 'appdata' ? 'MyVault_Vault' : 'appDataFolder'}
+              </button>
+            </div>
+          )}
 
           {/* Tabs when vault exists */}
           {hasExistingVault && (

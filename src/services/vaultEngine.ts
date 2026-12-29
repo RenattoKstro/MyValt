@@ -97,12 +97,12 @@ export class VaultEngine {
 
   public async hasExistingVault(): Promise<boolean> {
     await this.adapter.ensureReady();
-    return this.adapter.fileExists(HEADER_FILE_NAME);
+    return this.adapter.fileExists(HEADER_FILE_NAME, { bypassCache: true });
   }
 
   public async fetchHeader(): Promise<VaultHeader | null> {
     await this.adapter.ensureReady();
-    const raw = await this.adapter.readFile(HEADER_FILE_NAME);
+    const raw = await this.adapter.readFile(HEADER_FILE_NAME, { bypassCache: true });
     if (!raw) return null;
     const parsed = JSON.parse(textDecoder.decode(raw)) as VaultHeader;
     if (parsed.magic !== 'MYVAULT_HEADER') {
@@ -139,7 +139,7 @@ export class VaultEngine {
     this.manifest = initialManifest;
     this.unlockedFolderItemMeta.clear();
 
-    await this.persistManifestAndHeader();
+    await this.persistManifestAndHeader({ skipRemoteMerge: true });
     this.lastSyncedAt = new Date().toISOString();
 
     return { header: this.header, recoveryKey };
@@ -149,6 +149,7 @@ export class VaultEngine {
    * Desbloqueia um cofre existente usando a Master Password / PIN.
    */
   public async unlock(masterPassword: string): Promise<void> {
+    this.adapter.clearCache?.();
     const header = await this.fetchHeader();
     if (!header) {
       throw new Error('Nenhum cofre encontrado neste armazenamento.');
@@ -157,6 +158,80 @@ export class VaultEngine {
     await this.keyManager.unlockWithPassword(header, masterPassword);
     await this.loadAndDecryptManifest(header);
     this.lastSyncedAt = new Date().toISOString();
+  }
+
+  /**
+   * Sincroniza o estado em memória com a versão mais recente gravada no Google Drive / storage.
+   * Mantém abertas as pastas protegidas já destravadas nesta sessão e re-descriptografa
+   * eventuais itens novos adicionados por outro dispositivo.
+   */
+  public async syncFromRemote(): Promise<{
+    updated: boolean;
+    addedItems: number;
+    totalItems: number;
+  }> {
+    if (!this.isUnlocked || !this.header || !this.manifest) {
+      throw new Error('Cofre bloqueado.');
+    }
+
+    const previousItemIds = new Set(this.manifest.items.map((it) => it.id));
+    const remoteRaw = await this.adapter.readFile(HEADER_FILE_NAME, { bypassCache: true });
+    if (!remoteRaw) {
+      return { updated: false, addedItems: 0, totalItems: this.manifest.items.length };
+    }
+
+    const remoteHeader = JSON.parse(textDecoder.decode(remoteRaw)) as VaultHeader;
+    if (remoteHeader.magic !== 'MYVAULT_HEADER') {
+      throw new Error('Cabeçalho remoto corrompido.');
+    }
+    if (remoteHeader.vaultId !== this.header.vaultId) {
+      throw new Error('O cofre no armazenamento remoto foi substituído por outro Vault ID.');
+    }
+
+    const unchanged =
+      remoteHeader.manifestVersion === this.header.manifestVersion &&
+      remoteHeader.manifestChecksum === this.header.manifestChecksum;
+
+    if (unchanged) {
+      this.lastSyncedAt = new Date().toISOString();
+      return { updated: false, addedItems: 0, totalItems: this.manifest.items.length };
+    }
+
+    await this.loadAndDecryptManifest(remoteHeader);
+    await this.rehydrateUnlockedProtectedFolders();
+    this.lastSyncedAt = new Date().toISOString();
+
+    const addedItems = this.manifest.items.filter((it) => !previousItemIds.has(it.id)).length;
+    return { updated: true, addedItems, totalItems: this.manifest.items.length };
+  }
+
+  /**
+   * Re-descriptografa os metadados dos itens das pastas protegidas atualmente abertas
+   * após recarregar o manifesto remoto.
+   */
+  private async rehydrateUnlockedProtectedFolders(): Promise<void> {
+    if (!this.manifest) return;
+    for (const folderId of this.keyManager.getUnlockedFolderIds()) {
+      const folderKey = this.keyManager.getFolderKey(folderId);
+      if (!folderKey) continue;
+      const folderItems = this.manifest.items.filter((it) => it.folderId === folderId);
+      for (const item of folderItems) {
+        if (item.encryptedMeta) {
+          try {
+            const meta = await decryptJson<VaultItemMetadata>(
+              base64ToBytes(item.encryptedMeta),
+              folderKey,
+              AAD.folderItemMeta(folderId, item.id)
+            );
+            this.unlockedFolderItemMeta.set(item.id, meta);
+          } catch {
+            // Ignora se a chave da pasta mudou em outro dispositivo
+          }
+        } else if (item.meta) {
+          this.unlockedFolderItemMeta.set(item.id, item.meta);
+        }
+      }
+    }
   }
 
   /**
@@ -189,8 +264,10 @@ export class VaultEngine {
     this.manifest = null;
   }
 
-  private async loadAndDecryptManifest(header: VaultHeader): Promise<void> {
-    const encryptedManifest = await this.adapter.readFile(MANIFEST_FILE_NAME);
+  private async readAndDecryptManifestWithHeader(header: VaultHeader): Promise<VaultManifest> {
+    const encryptedManifest = await this.adapter.readFile(MANIFEST_FILE_NAME, {
+      bypassCache: true,
+    });
     if (!encryptedManifest) {
       throw new Error('Manifesto criptografado do cofre não encontrado no armazenamento.');
     }
@@ -204,12 +281,15 @@ export class VaultEngine {
       }
     }
 
-    const manifest = await decryptJson<VaultManifest>(
+    return decryptJson<VaultManifest>(
       encryptedManifest,
       this.keyManager.getMasterKey(),
       AAD.manifest(header.vaultId)
     );
+  }
 
+  private async loadAndDecryptManifest(header: VaultHeader): Promise<void> {
+    const manifest = await this.readAndDecryptManifestWithHeader(header);
     this.header = header;
     this.manifest = manifest;
     this.unlockedFolderItemMeta.clear();
@@ -217,13 +297,62 @@ export class VaultEngine {
 
   private async writeHeader(header: VaultHeader): Promise<void> {
     const bytes = textEncoder.encode(JSON.stringify(header, null, 2));
-    await this.adapter.writeFile(HEADER_FILE_NAME, bytes, { mimeType: 'application/json' });
+    await this.adapter.writeFile(HEADER_FILE_NAME, bytes, {
+      mimeType: 'application/json',
+      bypassCache: true,
+    });
   }
 
-  private async persistManifestAndHeader(): Promise<void> {
+  private async persistManifestAndHeader(options?: {
+    deletedItemIds?: Set<string>;
+    deletedFolderIds?: Set<string>;
+    skipRemoteMerge?: boolean;
+  }): Promise<void> {
     if (!this.header || !this.manifest) {
       throw new Error('Cofre não inicializado.');
     }
+
+    let baseVersion = this.header.manifestVersion;
+
+    // Merge seguro anti-sobrescrita: se outro dispositivo (ex.: PC/celular) atualizou
+    // o manifesto enquanto esta sessão estava aberta, incorpora os itens/pastas novos antes de salvar.
+    if (!options?.skipRemoteMerge) {
+      try {
+        const remoteRaw = await this.adapter.readFile(HEADER_FILE_NAME, { bypassCache: true });
+        if (remoteRaw) {
+          const remoteHeader = JSON.parse(textDecoder.decode(remoteRaw)) as VaultHeader;
+          if (
+            remoteHeader.magic === 'MYVAULT_HEADER' &&
+            remoteHeader.vaultId === this.header.vaultId &&
+            remoteHeader.manifestVersion > this.header.manifestVersion
+          ) {
+            const remoteManifest = await this.readAndDecryptManifestWithHeader(remoteHeader);
+            baseVersion = Math.max(baseVersion, remoteHeader.manifestVersion);
+
+            const deletedFolders = options?.deletedFolderIds ?? new Set<string>();
+            const deletedItems = options?.deletedItemIds ?? new Set<string>();
+
+            const localFolderIds = new Set(this.manifest.folders.map((f) => f.id));
+            for (const rf of remoteManifest.folders) {
+              if (!localFolderIds.has(rf.id) && !deletedFolders.has(rf.id)) {
+                this.manifest.folders.push(rf);
+              }
+            }
+
+            const localItemIds = new Set(this.manifest.items.map((it) => it.id));
+            for (const ri of remoteManifest.items) {
+              if (!localItemIds.has(ri.id) && !deletedItems.has(ri.id)) {
+                this.manifest.items.push(ri);
+              }
+            }
+            await this.rehydrateUnlockedProtectedFolders();
+          }
+        }
+      } catch {
+        // Se a leitura prévia falhar por oscilação temporária, prossegue com a versão local
+      }
+    }
+
     this.manifest.updatedAt = new Date().toISOString();
     const encryptedManifest = await encryptJson(
       this.manifest,
@@ -235,12 +364,13 @@ export class VaultEngine {
     const nextHeader: VaultHeader = {
       ...this.header,
       updatedAt: this.manifest.updatedAt,
-      manifestVersion: this.header.manifestVersion + 1,
+      manifestVersion: baseVersion + 1,
       manifestChecksum,
     };
 
     await this.adapter.writeFile(MANIFEST_FILE_NAME, encryptedManifest, {
       mimeType: 'application/octet-stream',
+      bypassCache: true,
     });
     await this.writeHeader(nextHeader);
 
@@ -487,7 +617,10 @@ export class VaultEngine {
       (it) => !(it.folderId !== null && idsToDelete.has(it.folderId))
     );
     this.manifest.folders = this.manifest.folders.filter((f) => !idsToDelete.has(f.id));
-    await this.persistManifestAndHeader();
+    await this.persistManifestAndHeader({
+      deletedFolderIds: idsToDelete,
+      deletedItemIds: new Set(itemsToRemove.map((it) => it.id)),
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -936,7 +1069,7 @@ export class VaultEngine {
     }
     this.cache.evictItem(rec.id);
     this.unlockedFolderItemMeta.delete(rec.id);
-    await this.persistManifestAndHeader();
+    await this.persistManifestAndHeader({ deletedItemIds: new Set([rec.id]) });
   }
 
   // ---------------------------------------------------------------------------

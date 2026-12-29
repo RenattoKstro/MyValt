@@ -442,7 +442,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
             <div className="flex items-center justify-between text-[11px] font-mono-tech" style={{ color: 'var(--text-muted)' }}>
               <span>Cofre: {formatBytes(quota?.vaultUsedBytes ?? 0)}</span>
-              {quotaPct !== null && <span>{quotaPct}%</span>}
+              {engine.getHeader() ? (
+                <span title={`Vault ID: ${engine.getHeader()!.vaultId}`}>
+                  #{engine.getHeader()!.vaultId.slice(0, 6)} v{engine.getHeader()!.manifestVersion}
+                </span>
+              ) : (
+                quotaPct !== null && <span>{quotaPct}%</span>
+              )}
             </div>
             {quotaPct !== null && (
               <div

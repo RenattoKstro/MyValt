@@ -16,6 +16,8 @@ export interface TransferOptions {
   mimeType?: string;
   signal?: AbortSignal;
   onProgress?: (loaded: number, total: number) => void;
+  /** Quando true, ignora caches locais de fileId/HTTP para ler sempre a versão mais recente do servidor. */
+  bypassCache?: boolean;
 }
 
 export interface VaultStorageAdapter {
@@ -25,13 +27,14 @@ export interface VaultStorageAdapter {
 
   getAccountInfo(): GoogleAccountInfo | null;
   ensureReady(): Promise<void>;
-  fileExists(name: string): Promise<boolean>;
+  fileExists(name: string, options?: { bypassCache?: boolean }): Promise<boolean>;
   readFile(name: string, options?: TransferOptions): Promise<Uint8Array | null>;
   writeFile(name: string, data: Uint8Array, options?: TransferOptions): Promise<string>;
   deleteFile(name: string): Promise<void>;
   listFiles(): Promise<RemoteBlobEntry[]>;
   getQuota(): Promise<StorageQuota>;
   disconnect(): Promise<void>;
+  clearCache?(): void;
 }
 
 /**
