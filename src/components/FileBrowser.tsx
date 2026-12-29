@@ -1,7 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
+  Check,
+  CheckSquare,
   ChevronRight,
   Download,
   ExternalLink,
@@ -24,6 +26,7 @@ import {
   Pencil,
   RefreshCw,
   Search,
+  Square,
   Trash2,
   Unlock,
   Upload,
@@ -38,6 +41,15 @@ import type {
   VaultFolder,
   ViewMode,
 } from '../types/vault';
+import {
+  canMoveFolderTo,
+  getDraggedFolderId,
+  getDraggedItemIds,
+  hasExternalFilesDrag,
+  isInternalVaultDrag,
+  setDraggedFolder,
+  setDraggedItems,
+} from '../utils/dnd';
 import {
   formatBytes,
   formatDateTime,
@@ -128,6 +140,7 @@ const LazyEncryptedThumbnail: React.FC<{
           alt={discreteMode ? 'Conteúdo oculto' : item.meta.name}
           className={`w-full h-full object-cover ${discreteMode ? 'discrete-media' : ''}`}
           loading="lazy"
+          draggable={false}
         />
       ) : (
         <div className={discreteMode ? 'discrete-media' : ''}>{fallbackIcon()}</div>
@@ -169,11 +182,13 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     unlockedFolderIds,
     lockFolder,
     lockVault,
+    moveFolder,
     uploadFiles,
     renameItem,
-    moveItem,
-    deleteItem,
+    moveItems,
+    deleteItems,
     downloadDecryptedItem,
+    downloadDecryptedItems,
   } = useVault();
 
   const [search, setSearch] = useState('');
@@ -183,13 +198,29 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
   const [dragActive, setDragActive] = useState(false);
 
+  // Seleção múltipla de arquivos
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(() => new Set());
+  const lastClickedItemIdRef = useRef<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  // Drag & Drop interno de pastas e itens
+  const [draggingFolderId, setDraggingFolderId] = useState<string | null>(null);
+  const [dropTargetFolderId, setDropTargetFolderId] = useState<string | 'ROOT' | null>(null);
+  const [dndToast, setDndToast] = useState<string | null>(null);
+
   const [actionSheetItem, setActionSheetItem] = useState<DecryptedVaultItem | null>(null);
-  const [moveTargetItem, setMoveTargetItem] = useState<DecryptedVaultItem | null>(null);
+  const [moveTargetItems, setMoveTargetItems] = useState<DecryptedVaultItem[]>([]);
   const [moveDestinationId, setMoveDestinationId] = useState<string>('');
   const [moveBusy, setMoveBusy] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
 
   const unlockedSet = useMemo(() => new Set(unlockedFolderIds), [unlockedFolderIds]);
+
+  const flashDndToast = useCallback((msg: string) => {
+    setDndToast(msg);
+    window.setTimeout(() => setDndToast(null), 3200);
+  }, []);
 
   const currentFolder = useMemo(
     () =>
@@ -199,7 +230,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     [folders, selectedFolderId]
   );
 
-  // Caminho breadcrumb da pasta atual (para navegação rápida em desktop e mobile)
+  // Caminho breadcrumb da pasta atual (também atua como drop target para subir pastas/arquivos)
   const breadcrumbs = useMemo(() => {
     const trail: VaultFolder[] = [];
     let cursor = currentFolder;
@@ -251,6 +282,97 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
       });
   }, [items, selectedFolderId, categoryFilter, search, sortField, sortDir]);
 
+  // Limpa seleção ao trocar de pasta
+  useEffect(() => {
+    setSelectedItemIds(new Set());
+    setSelectionMode(false);
+    lastClickedItemIdRef.current = null;
+  }, [selectedFolderId]);
+
+  // Remove IDs que deixaram de existir na visão atual
+  const selectedItems = useMemo(
+    () => visibleItems.filter((it) => selectedItemIds.has(it.id)),
+    [visibleItems, selectedItemIds]
+  );
+  const selectedCount = selectedItems.length;
+  const selectedTotalBytes = useMemo(
+    () => selectedItems.reduce((sum, it) => sum + it.meta.size, 0),
+    [selectedItems]
+  );
+  const allVisibleSelected =
+    visibleItems.length > 0 && selectedCount === visibleItems.length;
+  const isSelecting = selectionMode || selectedCount > 0;
+
+  const clearSelection = useCallback(() => {
+    setSelectedItemIds(new Set());
+    setSelectionMode(false);
+    lastClickedItemIdRef.current = null;
+  }, []);
+
+  const toggleSelectAll = useCallback(() => {
+    if (allVisibleSelected) {
+      setSelectedItemIds(new Set());
+    } else {
+      setSelectedItemIds(new Set(visibleItems.map((it) => it.id)));
+      setSelectionMode(true);
+    }
+  }, [allVisibleSelected, visibleItems]);
+
+  const toggleItemSelection = useCallback(
+    (itemId: string, shiftKey = false) => {
+      setSelectedItemIds((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && lastClickedItemIdRef.current) {
+          const idxA = visibleItems.findIndex((it) => it.id === lastClickedItemIdRef.current);
+          const idxB = visibleItems.findIndex((it) => it.id === itemId);
+          if (idxA !== -1 && idxB !== -1) {
+            const [start, end] = idxA < idxB ? [idxA, idxB] : [idxB, idxA];
+            for (let i = start; i <= end; i++) {
+              next.add(visibleItems[i].id);
+            }
+            return next;
+          }
+        }
+        if (next.has(itemId)) next.delete(itemId);
+        else next.add(itemId);
+        return next;
+      });
+      lastClickedItemIdRef.current = itemId;
+    },
+    [visibleItems]
+  );
+
+  // Atalhos de teclado: Ctrl/Cmd+A (selecionar todos) e Esc (limpar seleção)
+  useEffect(() => {
+    if (isCurrentFolderLocked) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInputFocused =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (e.key === 'Escape' && isSelecting) {
+        e.preventDefault();
+        clearSelection();
+      } else if (
+        !isInputFocused &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'a' &&
+        visibleItems.length > 0
+      ) {
+        e.preventDefault();
+        setSelectedItemIds(new Set(visibleItems.map((it) => it.id)));
+        setSelectionMode(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isCurrentFolderLocked, isSelecting, visibleItems, clearSelection]);
+
   const targetUploadFolderId = selectedFolderId === 'ALL' ? null : selectedFolderId;
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -260,13 +382,69 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     }
   };
 
-  const handleDrop = (e: React.DragEvent) => {
+  // Drag & Drop externo (upload de arquivos do computador) — ignora drag interno do cofre
+  const handleCanvasDragOver = (e: React.DragEvent) => {
+    if (!hasExternalFilesDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    if (!isCurrentFolderLocked) setDragActive(true);
+  };
+
+  const handleCanvasDrop = (e: React.DragEvent) => {
+    if (!hasExternalFilesDrag(e.dataTransfer)) return;
     e.preventDefault();
     setDragActive(false);
     if (isCurrentFolderLocked) return;
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       void uploadFiles(e.dataTransfer.files, targetUploadFolderId);
     }
+  };
+
+  // Drag & Drop interno sobre cards de pasta ou breadcrumbs
+  const handleInternalDropOnFolder = async (
+    e: React.DragEvent,
+    targetFolderId: string | null
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropTargetFolderId(null);
+    setDraggingFolderId(null);
+
+    const draggedFolder = getDraggedFolderId(e.dataTransfer);
+    if (draggedFolder) {
+      if (!canMoveFolderTo(folders, draggedFolder, targetFolderId)) {
+        flashDndToast('Movimentação inválida (mesma pasta ou subpasta própria).');
+        return;
+      }
+      try {
+        await moveFolder(draggedFolder, targetFolderId);
+      } catch (err) {
+        flashDndToast(err instanceof Error ? err.message : 'Erro ao mover pasta.');
+      }
+      return;
+    }
+
+    const draggedItems = getDraggedItemIds(e.dataTransfer);
+    if (draggedItems.length > 0) {
+      if (targetFolderId && engine.isFolderLocked(targetFolderId)) {
+        const target = folders.find((f) => f.id === targetFolderId);
+        flashDndToast(`Desbloqueie "${target?.name ?? 'a pasta'}" antes de mover arquivos para ela.`);
+        return;
+      }
+      try {
+        await moveItems(draggedItems, targetFolderId);
+        clearSelection();
+      } catch (err) {
+        flashDndToast(err instanceof Error ? err.message : 'Erro ao mover arquivos.');
+      }
+    }
+  };
+
+  const handleItemDragStart = (e: React.DragEvent, item: DecryptedVaultItem) => {
+    const idsToDrag =
+      selectedItemIds.has(item.id) && selectedCount > 1
+        ? selectedItems.map((it) => it.id)
+        : [item.id];
+    setDraggedItems(e.dataTransfer, idsToDrag);
   };
 
   const handleRenameItem = async (item: DecryptedVaultItem) => {
@@ -276,31 +454,56 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
     await renameItem(item.id, next);
   };
 
-  const handleDeleteItem = async (item: DecryptedVaultItem) => {
+  const handleDeleteItems = async (targets: DecryptedVaultItem[]) => {
     setActionSheetItem(null);
-    const ok = window.confirm(
-      `Excluir permanentemente "${item.meta.name}" do armazenamento criptografado?`
-    );
+    if (targets.length === 0) return;
+    const msg =
+      targets.length === 1
+        ? `Excluir permanentemente "${targets[0].meta.name}" do armazenamento criptografado?`
+        : `Excluir permanentemente os ${targets.length} arquivos selecionados do armazenamento criptografado?`;
+    const ok = window.confirm(msg);
     if (!ok) return;
-    await deleteItem(item.id);
+
+    setBatchBusy(true);
+    try {
+      await deleteItems(targets.map((t) => t.id));
+      clearSelection();
+    } finally {
+      setBatchBusy(false);
+    }
   };
 
-  const openMoveModal = (item: DecryptedVaultItem) => {
+  const handleBatchDownload = async () => {
+    if (selectedItems.length === 0) return;
+    setBatchBusy(true);
+    try {
+      await downloadDecryptedItems(selectedItems);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const openMoveModal = (targets: DecryptedVaultItem[]) => {
     setActionSheetItem(null);
-    setMoveTargetItem(item);
-    setMoveDestinationId(item.folderId ?? '');
+    if (targets.length === 0) return;
+    setMoveTargetItems(targets);
+    setMoveDestinationId(targets.length === 1 ? targets[0].folderId ?? '' : '');
     setMoveError(null);
   };
 
-  const confirmMoveItem = async () => {
-    if (!moveTargetItem) return;
+  const confirmMoveItems = async () => {
+    if (moveTargetItems.length === 0) return;
     setMoveBusy(true);
     setMoveError(null);
     try {
-      await moveItem(moveTargetItem.id, moveDestinationId || null);
-      setMoveTargetItem(null);
+      await moveItems(
+        moveTargetItems.map((it) => it.id),
+        moveDestinationId || null
+      );
+      setMoveTargetItems([]);
+      clearSelection();
     } catch (err) {
-      setMoveError(err instanceof Error ? err.message : 'Erro ao mover item.');
+      setMoveError(err instanceof Error ? err.message : 'Erro ao mover arquivo(s).');
     } finally {
       setMoveBusy(false);
     }
@@ -325,14 +528,11 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
   return (
     <div
       className="flex-1 flex flex-col min-w-0 h-full relative"
-      onDragOver={(e) => {
-        e.preventDefault();
-        if (!isCurrentFolderLocked) setDragActive(true);
-      }}
+      onDragOver={handleCanvasDragOver}
       onDragLeave={(e) => {
         if (e.currentTarget === e.target) setDragActive(false);
       }}
-      onDrop={handleDrop}
+      onDrop={handleCanvasDrop}
     >
       {/* Hidden multi-file input */}
       <input
@@ -344,7 +544,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
         className="hidden"
       />
 
-      {/* Drag & Drop Overlay (Desktop) */}
+      {/* Drag & Drop Overlay (External OS files for upload) */}
       {dragActive && (
         <div
           className="absolute inset-3 z-30 rounded-2xl flex flex-col items-center justify-center pointer-events-none"
@@ -382,8 +582,8 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             )}
 
             <div className="min-w-0">
-              {/* Desktop breadcrumb trail for nested folders */}
-              {breadcrumbs.length > 1 && (
+              {/* Desktop breadcrumb trail (also drop targets to move folders/files up!) */}
+              {breadcrumbs.length > 0 && (
                 <div
                   className="hidden md:flex items-center gap-1 text-[11px] mb-0.5"
                   style={{ color: 'var(--text-muted)' }}
@@ -391,7 +591,22 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                   <button
                     type="button"
                     onClick={() => setSelectedFolderId(null)}
-                    className="hover:underline cursor-pointer"
+                    onDragOver={(e) => {
+                      if (!isInternalVaultDrag(e.dataTransfer)) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      setDropTargetFolderId('ROOT');
+                    }}
+                    onDragLeave={() => {
+                      if (dropTargetFolderId === 'ROOT') setDropTargetFolderId(null);
+                    }}
+                    onDrop={(e) => void handleInternalDropOnFolder(e, null)}
+                    className="px-1.5 py-0.5 -ml-1.5 rounded hover:underline cursor-pointer transition-colors"
+                    style={{
+                      backgroundColor:
+                        dropTargetFolderId === 'ROOT' ? 'var(--accent-soft)' : 'transparent',
+                      color: dropTargetFolderId === 'ROOT' ? 'var(--accent)' : undefined,
+                    }}
                   >
                     Raiz
                   </button>
@@ -401,7 +616,22 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                       <button
                         type="button"
                         onClick={() => setSelectedFolderId(crumb.id)}
-                        className="hover:underline cursor-pointer truncate max-w-[140px]"
+                        onDragOver={(e) => {
+                          if (!isInternalVaultDrag(e.dataTransfer)) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          setDropTargetFolderId(crumb.id);
+                        }}
+                        onDragLeave={() => {
+                          if (dropTargetFolderId === crumb.id) setDropTargetFolderId(null);
+                        }}
+                        onDrop={(e) => void handleInternalDropOnFolder(e, crumb.id)}
+                        className="px-1.5 py-0.5 rounded hover:underline cursor-pointer truncate max-w-[140px] transition-colors"
+                        style={{
+                          backgroundColor:
+                            dropTargetFolderId === crumb.id ? 'var(--accent-soft)' : 'transparent',
+                          color: dropTargetFolderId === crumb.id ? 'var(--accent)' : undefined,
+                        }}
                       >
                         {crumb.name}
                       </button>
@@ -451,6 +681,40 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Multi-select mode toggle */}
+            {!isCurrentFolderLocked && visibleItems.length > 0 && (
+              <button
+                id="topbar-multiselect-btn"
+                type="button"
+                onClick={() => {
+                  if (isSelecting) {
+                    clearSelection();
+                  } else {
+                    setSelectionMode(true);
+                  }
+                }}
+                className="p-2 sm:px-2.5 sm:py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors"
+                style={{
+                  backgroundColor: isSelecting ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                  border: isSelecting
+                    ? '1px solid var(--accent)'
+                    : '1px solid var(--border-subtle)',
+                  color: isSelecting ? 'var(--accent)' : 'var(--text-secondary)',
+                }}
+                title={
+                  isSelecting
+                    ? 'Sair da seleção múltipla (Esc)'
+                    : 'Selecionar vários arquivos (ou Ctrl+A)'
+                }
+                aria-label="Selecionar vários arquivos"
+              >
+                <CheckSquare className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span className="hidden xl:inline">
+                  {isSelecting ? 'Selecionando' : 'Selecionar'}
+                </span>
+              </button>
+            )}
+
             {/* Sync now button */}
             <button
               id="topbar-sync-btn"
@@ -466,7 +730,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               title="Sincronizar agora com o armazenamento"
               aria-label="Sincronizar agora"
             >
-              <RefreshCw className={`w-4 h-4 sm:w-3.5 sm:h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`w-4 h-4 sm:w-3.5 sm:h-3.5 ${isSyncing ? 'animate-spin' : ''}`}
+              />
               <span className="hidden lg:inline">
                 {isSyncing ? 'Sincronizando...' : 'Sincronizar'}
               </span>
@@ -495,7 +761,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               ) : (
                 <Eye className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               )}
-              <span className="hidden lg:inline">
+              <span className="hidden xl:inline">
                 {settings.discreteMode ? 'Discreto ON' : 'Discreto'}
               </span>
             </button>
@@ -538,7 +804,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               <span>Nova pasta</span>
             </button>
 
-            {/* Upload desktop button (no mobile existe o botão central na barra inferior) */}
+            {/* Upload desktop button */}
             <button
               id="topbar-upload-btn"
               type="button"
@@ -559,7 +825,6 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
         {/* Search + Filter pills + View/Sort controls */}
         {!isCurrentFolderLocked && (
           <div className="flex flex-col lg:flex-row lg:items-center gap-2">
-            {/* Search + compact mobile sort/view */}
             <div className="flex items-center gap-2 lg:flex-1 lg:max-w-sm">
               <div className="relative flex-1">
                 <Search
@@ -581,7 +846,6 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                 />
               </div>
 
-              {/* Mobile view mode quick toggle */}
               <button
                 type="button"
                 onClick={() => setViewMode((v) => (v === 'grid' ? 'list' : 'grid'))}
@@ -601,7 +865,6 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               </button>
             </div>
 
-            {/* Category pills + desktop sort/view */}
             <div className="flex items-center justify-between gap-2 lg:flex-1">
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
                 {filterButtons.map((btn) => (
@@ -692,6 +955,100 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             </div>
           </div>
         )}
+
+        {/* Contextual Batch Action Bar (Multi-Select) */}
+        {!isCurrentFolderLocked && isSelecting && (
+          <div
+            id="batch-selection-bar"
+            className="rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs animate-fade-in-up"
+            style={{
+              backgroundColor: 'var(--accent-soft)',
+              border: '1px solid var(--accent)',
+            }}
+          >
+            <div className="flex items-center gap-2.5">
+              <button
+                id="batch-select-all-btn"
+                type="button"
+                onClick={toggleSelectAll}
+                className="flex items-center gap-1.5 font-semibold cursor-pointer"
+                style={{ color: 'var(--accent)' }}
+              >
+                {allVisibleSelected ? (
+                  <CheckSquare className="w-4 h-4" />
+                ) : (
+                  <Square className="w-4 h-4" />
+                )}
+                <span>{allVisibleSelected ? 'Desmarcar todos' : 'Selecionar todos'}</span>
+              </button>
+              <span className="font-mono-tech text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                {selectedCount} {selectedCount === 1 ? 'item' : 'itens'}
+                {selectedCount > 0 ? ` (${formatBytes(selectedTotalBytes)})` : ''}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                id="batch-move-btn"
+                type="button"
+                disabled={selectedCount === 0 || batchBusy}
+                onClick={() => openMoveModal(selectedItems)}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  border: '1px solid var(--border-subtle)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <FolderInput className="w-3.5 h-3.5" />
+                <span>Mover</span>
+              </button>
+
+              <button
+                id="batch-download-btn"
+                type="button"
+                disabled={selectedCount === 0 || batchBusy}
+                onClick={() => void handleBatchDownload()}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  border: '1px solid var(--border-subtle)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Baixar</span>
+              </button>
+
+              <button
+                id="batch-delete-btn"
+                type="button"
+                disabled={selectedCount === 0 || batchBusy}
+                onClick={() => void handleDeleteItems(selectedItems)}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                style={{
+                  backgroundColor: 'var(--danger-soft)',
+                  border: '1px solid var(--danger)',
+                  color: 'var(--danger)',
+                }}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Excluir</span>
+              </button>
+
+              <button
+                id="batch-cancel-btn"
+                type="button"
+                onClick={clearSelection}
+                className="p-1.5 rounded-lg cursor-pointer"
+                style={{ color: 'var(--text-secondary)' }}
+                aria-label="Sair da seleção múltipla"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* Main Content Area */}
@@ -702,6 +1059,19 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
         />
       ) : (
         <div className="flex-1 overflow-y-auto px-3.5 sm:px-6 py-4 sm:py-5 pb-28 md:pb-10 space-y-5">
+          {dndToast && (
+            <div
+              role="status"
+              className="rounded-xl px-3.5 py-2.5 text-xs animate-fade-in-up"
+              style={{
+                backgroundColor: 'var(--warn-soft)',
+                border: '1px solid var(--warn)',
+              }}
+            >
+              {dndToast}
+            </div>
+          )}
+
           {/* Mobile Quick Folder Strip when in "Todos os arquivos" */}
           {selectedFolderId === 'ALL' && topLevelFolders.length > 0 && (
             <section className="md:hidden">
@@ -751,7 +1121,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             </section>
           )}
 
-          {/* Subfolders row */}
+          {/* Subfolders row (draggable & drop targets!) */}
           {childFolders.length > 0 && (
             <section>
               <h2
@@ -764,12 +1134,56 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                 {childFolders.map((folder) => {
                   const isUnlocked = !folder.isProtected || unlockedSet.has(folder.id);
                   const count = engine.getFolderItemCount(folder.id);
+                  const isDropOver = dropTargetFolderId === folder.id;
+                  const isInvalidDrop =
+                    draggingFolderId !== null &&
+                    !canMoveFolderTo(folders, draggingFolderId, folder.id);
+
                   return (
                     <button
                       key={folder.id}
+                      data-folder-card-id={folder.id}
                       type="button"
+                      draggable
+                      onDragStart={(e) => {
+                        setDraggedFolder(e.dataTransfer, folder.id);
+                        setDraggingFolderId(folder.id);
+                      }}
+                      onDragEnd={() => {
+                        setDraggingFolderId(null);
+                        setDropTargetFolderId(null);
+                      }}
+                      onDragOver={(e) => {
+                        if (!isInternalVaultDrag(e.dataTransfer)) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = isInvalidDrop ? 'none' : 'move';
+                        if (dropTargetFolderId !== folder.id) setDropTargetFolderId(folder.id);
+                      }}
+                      onDragLeave={(e) => {
+                        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                        if (dropTargetFolderId === folder.id) setDropTargetFolderId(null);
+                      }}
+                      onDrop={(e) => void handleInternalDropOnFolder(e, folder.id)}
                       onClick={() => setSelectedFolderId(folder.id)}
-                      className="vault-card rounded-xl p-3 text-left flex items-center gap-2.5 cursor-pointer"
+                      className={`vault-card rounded-xl p-3 text-left flex items-center gap-2.5 cursor-pointer transition-all ${
+                        draggingFolderId === folder.id ? 'opacity-45' : ''
+                      }`}
+                      style={{
+                        backgroundColor: isDropOver
+                          ? isInvalidDrop || (!draggingFolderId && !isUnlocked)
+                            ? 'var(--warn-soft)'
+                            : 'var(--accent-soft)'
+                          : undefined,
+                        outline: isDropOver
+                          ? `1.5px dashed ${
+                              isInvalidDrop || (!draggingFolderId && !isUnlocked)
+                                ? 'var(--warn)'
+                                : 'var(--accent)'
+                            }`
+                          : 'none',
+                      }}
+                      title={`${folder.name} — arraste para mover ou solte itens aqui`}
                     >
                       <div
                         className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
@@ -846,109 +1260,164 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               )}
             </div>
           ) : viewMode === 'grid' ? (
-            /* Responsive Grid View (2 cols mobile -> 6 cols ultrawide desktop) */
+            /* Responsive Grid View (with Multi-Select checkboxes + Drag to Folders) */
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-2.5 sm:gap-3.5">
-              {visibleItems.map((item) => (
-                <article
-                  key={item.id}
-                  className="group vault-card rounded-2xl overflow-hidden flex flex-col"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpenViewer(item, visibleItems)}
-                    className="w-full text-left cursor-pointer focus:outline-none"
+              {visibleItems.map((item) => {
+                const isSelected = selectedItemIds.has(item.id);
+                return (
+                  <article
+                    key={item.id}
+                    draggable
+                    onDragStart={(e) => handleItemDragStart(e, item)}
+                    className="group vault-card relative rounded-2xl overflow-hidden flex flex-col"
+                    style={{
+                      borderColor: isSelected ? 'var(--accent)' : undefined,
+                      boxShadow: isSelected ? '0 0 0 1px var(--accent)' : undefined,
+                    }}
                   >
-                    <LazyEncryptedThumbnail item={item} discreteMode={settings.discreteMode} />
-                  </button>
-
-                  <div className="p-2.5 sm:p-3 flex flex-col gap-1.5">
-                    <div className="flex items-start justify-between gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onOpenViewer(item, visibleItems)}
-                        className="min-w-0 flex-1 text-left cursor-pointer"
-                        title={settings.discreteMode ? undefined : item.meta.name}
-                      >
-                        <div className="text-xs font-medium truncate">
-                          <span className={settings.discreteMode ? 'group-hover:hidden' : ''}>
-                            {settings.discreteMode ? maskFileName(item.meta.name) : item.meta.name}
-                          </span>
-                          {settings.discreteMode && (
-                            <span className="hidden group-hover:inline">{item.meta.name}</span>
-                          )}
-                        </div>
-                        <div
-                          className="text-[10px] font-mono-tech mt-0.5 flex items-center gap-1.5"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          <span>{formatBytes(item.meta.size)}</span>
-                          <span className="hidden sm:inline">•</span>
-                          <span className="hidden sm:inline truncate">
-                            {formatDateTime(item.createdAt).split(',')[0]}
-                          </span>
-                        </div>
-                      </button>
-
-                      {/* Touch-friendly menu button for mobile & quick access */}
-                      <button
-                        type="button"
-                        onClick={() => setActionSheetItem(item)}
-                        className="p-1.5 -mr-1 rounded-lg cursor-pointer shrink-0 sm:hidden"
-                        style={{ color: 'var(--text-muted)' }}
-                        aria-label={`Opções de ${item.meta.name}`}
-                      >
-                        <MoreVertical className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    {/* Desktop inline action bar */}
-                    <div
-                      className="hidden sm:flex items-center justify-end gap-0.5 pt-1.5"
-                      style={{ borderTop: '1px solid var(--border-subtle)' }}
+                    {/* Multi-select checkbox overlay */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleItemSelection(item.id, e.shiftKey);
+                      }}
+                      aria-label={
+                        isSelected
+                          ? `Desmarcar ${item.meta.name}`
+                          : `Selecionar ${item.meta.name}`
+                      }
+                      aria-pressed={isSelected}
+                      className={`absolute top-2 right-2 z-10 w-6 h-6 rounded-lg flex items-center justify-center cursor-pointer transition-opacity ${
+                        isSelected || isSelecting
+                          ? 'opacity-100'
+                          : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                      }`}
+                      style={{
+                        backgroundColor: isSelected
+                          ? 'var(--accent)'
+                          : 'rgba(10, 14, 22, 0.72)',
+                        border: isSelected
+                          ? '1px solid var(--accent)'
+                          : '1px solid rgba(255,255,255,0.35)',
+                        color: isSelected ? 'var(--accent-contrast)' : '#fff',
+                      }}
                     >
-                      <button
-                        type="button"
-                        onClick={() => void downloadDecryptedItem(item)}
-                        className="p-1.5 rounded-lg cursor-pointer hover:opacity-80"
-                        style={{ color: 'var(--text-muted)' }}
-                        title="Baixar descriptografado"
+                      {isSelected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        if (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey) {
+                          toggleItemSelection(item.id, e.shiftKey);
+                        } else {
+                          onOpenViewer(item, visibleItems);
+                        }
+                      }}
+                      className="w-full text-left cursor-pointer focus:outline-none"
+                    >
+                      <LazyEncryptedThumbnail item={item} discreteMode={settings.discreteMode} />
+                    </button>
+
+                    <div className="p-2.5 sm:p-3 flex flex-col gap-1.5">
+                      <div className="flex items-start justify-between gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            if (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey) {
+                              toggleItemSelection(item.id, e.shiftKey);
+                            } else {
+                              onOpenViewer(item, visibleItems);
+                            }
+                          }}
+                          className="min-w-0 flex-1 text-left cursor-pointer"
+                          title={settings.discreteMode ? undefined : item.meta.name}
+                        >
+                          <div className="text-xs font-medium truncate">
+                            <span className={settings.discreteMode ? 'group-hover:hidden' : ''}>
+                              {settings.discreteMode
+                                ? maskFileName(item.meta.name)
+                                : item.meta.name}
+                            </span>
+                            {settings.discreteMode && (
+                              <span className="hidden group-hover:inline">{item.meta.name}</span>
+                            )}
+                          </div>
+                          <div
+                            className="text-[10px] font-mono-tech mt-0.5 flex items-center gap-1.5"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            <span>{formatBytes(item.meta.size)}</span>
+                            <span className="hidden sm:inline">•</span>
+                            <span className="hidden sm:inline truncate">
+                              {formatDateTime(item.createdAt).split(',')[0]}
+                            </span>
+                          </div>
+                        </button>
+
+                        {!isSelecting && (
+                          <button
+                            type="button"
+                            onClick={() => setActionSheetItem(item)}
+                            className="p-1.5 -mr-1 rounded-lg cursor-pointer shrink-0 sm:hidden"
+                            style={{ color: 'var(--text-muted)' }}
+                            aria-label={`Opções de ${item.meta.name}`}
+                          >
+                            <MoreVertical className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Desktop inline action bar */}
+                      <div
+                        className="hidden sm:flex items-center justify-end gap-0.5 pt-1.5"
+                        style={{ borderTop: '1px solid var(--border-subtle)' }}
                       >
-                        <Download className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openMoveModal(item)}
-                        className="p-1.5 rounded-lg cursor-pointer hover:opacity-80"
-                        style={{ color: 'var(--text-muted)' }}
-                        title="Mover para outra pasta"
-                      >
-                        <FolderInput className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleRenameItem(item)}
-                        className="p-1.5 rounded-lg cursor-pointer hover:opacity-80"
-                        style={{ color: 'var(--text-muted)' }}
-                        title="Renomear"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteItem(item)}
-                        className="p-1.5 rounded-lg cursor-pointer hover:opacity-80"
-                        style={{ color: 'var(--danger)' }}
-                        title="Excluir permanentemente"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => void downloadDecryptedItem(item)}
+                          className="p-1.5 rounded-lg cursor-pointer hover:opacity-80"
+                          style={{ color: 'var(--text-muted)' }}
+                          title="Baixar descriptografado"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openMoveModal([item])}
+                          className="p-1.5 rounded-lg cursor-pointer hover:opacity-80"
+                          style={{ color: 'var(--text-muted)' }}
+                          title="Mover para outra pasta"
+                        >
+                          <FolderInput className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRenameItem(item)}
+                          className="p-1.5 rounded-lg cursor-pointer hover:opacity-80"
+                          style={{ color: 'var(--text-muted)' }}
+                          title="Renomear"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteItems([item])}
+                          className="p-1.5 rounded-lg cursor-pointer hover:opacity-80"
+                          style={{ color: 'var(--danger)' }}
+                          title="Excluir permanentemente"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                </article>
-              ))}
+                  </article>
+                );
+              })}
             </div>
           ) : (
-            /* Responsive List View */
+            /* Responsive List View (with Multi-Select checkboxes + Drag to Folders) */
             <div className="vault-card rounded-2xl overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
@@ -959,7 +1428,16 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                         color: 'var(--text-muted)',
                       }}
                     >
-                      <th className="py-2.5 px-3.5 sm:px-4 font-medium">Arquivo</th>
+                      <th className="py-2.5 pl-3.5 pr-1 w-9">
+                        <input
+                          type="checkbox"
+                          checked={allVisibleSelected}
+                          onChange={toggleSelectAll}
+                          aria-label="Selecionar todos os arquivos"
+                          className="accent-sky-400 cursor-pointer"
+                        />
+                      </th>
+                      <th className="py-2.5 px-2.5 sm:px-3 font-medium">Arquivo</th>
                       <th className="py-2.5 px-3 font-medium hidden sm:table-cell">Tipo</th>
                       <th className="py-2.5 px-3 font-medium">Tamanho</th>
                       <th className="py-2.5 px-3 font-medium hidden md:table-cell">Adicionado</th>
@@ -967,101 +1445,130 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleItems.map((item) => (
-                      <tr
-                        key={item.id}
-                        className="group transition-colors"
-                        style={{ borderBottom: '1px solid var(--border-subtle)' }}
-                      >
-                        <td className="py-3 sm:py-2.5 px-3.5 sm:px-4 max-w-[200px] sm:max-w-[280px]">
-                          <button
-                            type="button"
-                            onClick={() => onOpenViewer(item, visibleItems)}
-                            className="flex items-center gap-2.5 text-left w-full cursor-pointer min-w-0"
-                          >
-                            {item.isFromProtectedFolder ? (
-                              <Lock className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" style={{ color: 'var(--warn)' }} />
-                            ) : (
-                              <FileText className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                            )}
-                            <span className="truncate font-medium">
-                              <span className={settings.discreteMode ? 'group-hover:hidden' : ''}>
-                                {settings.discreteMode
-                                  ? maskFileName(item.meta.name)
-                                  : item.meta.name}
-                              </span>
-                              {settings.discreteMode && (
-                                <span className="hidden group-hover:inline">{item.meta.name}</span>
+                    {visibleItems.map((item) => {
+                      const isSelected = selectedItemIds.has(item.id);
+                      return (
+                        <tr
+                          key={item.id}
+                          draggable
+                          onDragStart={(e) => handleItemDragStart(e, item)}
+                          className="group transition-colors"
+                          style={{
+                            borderBottom: '1px solid var(--border-subtle)',
+                            backgroundColor: isSelected ? 'var(--accent-soft)' : undefined,
+                          }}
+                        >
+                          <td className="py-3 sm:py-2.5 pl-3.5 pr-1">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleItemSelection(item.id)}
+                              aria-label={`Selecionar ${item.meta.name}`}
+                              className="accent-sky-400 cursor-pointer"
+                            />
+                          </td>
+                          <td className="py-3 sm:py-2.5 px-2.5 sm:px-3 max-w-[190px] sm:max-w-[280px]">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                if (isSelecting || e.ctrlKey || e.metaKey || e.shiftKey) {
+                                  toggleItemSelection(item.id, e.shiftKey);
+                                } else {
+                                  onOpenViewer(item, visibleItems);
+                                }
+                              }}
+                              className="flex items-center gap-2.5 text-left w-full cursor-pointer min-w-0"
+                            >
+                              {item.isFromProtectedFolder ? (
+                                <Lock
+                                  className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0"
+                                  style={{ color: 'var(--warn)' }}
+                                />
+                              ) : (
+                                <FileText
+                                  className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0"
+                                  style={{ color: 'var(--accent)' }}
+                                />
                               )}
-                            </span>
-                          </button>
-                        </td>
-                        <td
-                          className="py-2.5 px-3 font-mono-tech text-[11px] hidden sm:table-cell"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          {item.meta.category}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono-tech text-[11px] whitespace-nowrap">
-                          {formatBytes(item.meta.size)}
-                        </td>
-                        <td
-                          className="py-2.5 px-3 text-[11px] hidden md:table-cell whitespace-nowrap"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          {formatDateTime(item.createdAt)}
-                        </td>
-                        <td className="py-2.5 px-3 sm:px-4 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => setActionSheetItem(item)}
-                            className="sm:hidden p-2 rounded-lg cursor-pointer"
+                              <span className="truncate font-medium">
+                                <span className={settings.discreteMode ? 'group-hover:hidden' : ''}>
+                                  {settings.discreteMode
+                                    ? maskFileName(item.meta.name)
+                                    : item.meta.name}
+                                </span>
+                                {settings.discreteMode && (
+                                  <span className="hidden group-hover:inline">{item.meta.name}</span>
+                                )}
+                              </span>
+                            </button>
+                          </td>
+                          <td
+                            className="py-2.5 px-3 font-mono-tech text-[11px] hidden sm:table-cell"
                             style={{ color: 'var(--text-muted)' }}
-                            aria-label={`Opções de ${item.meta.name}`}
                           >
-                            <MoreVertical className="w-4 h-4" />
-                          </button>
-                          <div className="hidden sm:inline-flex items-center">
+                            {item.meta.category}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono-tech text-[11px] whitespace-nowrap">
+                            {formatBytes(item.meta.size)}
+                          </td>
+                          <td
+                            className="py-2.5 px-3 text-[11px] hidden md:table-cell whitespace-nowrap"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {formatDateTime(item.createdAt)}
+                          </td>
+                          <td className="py-2.5 px-3 sm:px-4 text-right whitespace-nowrap">
                             <button
                               type="button"
-                              onClick={() => void downloadDecryptedItem(item)}
-                              className="p-1.5 rounded-lg cursor-pointer"
+                              onClick={() => setActionSheetItem(item)}
+                              className="sm:hidden p-2 rounded-lg cursor-pointer"
                               style={{ color: 'var(--text-muted)' }}
-                              title="Baixar"
+                              aria-label={`Opções de ${item.meta.name}`}
                             >
-                              <Download className="w-3.5 h-3.5" />
+                              <MoreVertical className="w-4 h-4" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => openMoveModal(item)}
-                              className="p-1.5 rounded-lg cursor-pointer"
-                              style={{ color: 'var(--text-muted)' }}
-                              title="Mover"
-                            >
-                              <FolderInput className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleRenameItem(item)}
-                              className="p-1.5 rounded-lg cursor-pointer"
-                              style={{ color: 'var(--text-muted)' }}
-                              title="Renomear"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteItem(item)}
-                              className="p-1.5 rounded-lg cursor-pointer"
-                              style={{ color: 'var(--danger)' }}
-                              title="Excluir"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                            <div className="hidden sm:inline-flex items-center">
+                              <button
+                                type="button"
+                                onClick={() => void downloadDecryptedItem(item)}
+                                className="p-1.5 rounded-lg cursor-pointer"
+                                style={{ color: 'var(--text-muted)' }}
+                                title="Baixar"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openMoveModal([item])}
+                                className="p-1.5 rounded-lg cursor-pointer"
+                                style={{ color: 'var(--text-muted)' }}
+                                title="Mover"
+                              >
+                                <FolderInput className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleRenameItem(item)}
+                                className="p-1.5 rounded-lg cursor-pointer"
+                                style={{ color: 'var(--text-muted)' }}
+                                title="Renomear"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteItems([item])}
+                                className="p-1.5 rounded-lg cursor-pointer"
+                                style={{ color: 'var(--danger)' }}
+                                title="Excluir"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1070,7 +1577,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
         </div>
       )}
 
-      {/* Mobile Action Bottom Sheet (ergonômico para toque, sem cliques acidentais) */}
+      {/* Mobile Action Bottom Sheet */}
       {actionSheetItem && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
@@ -1081,7 +1588,10 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             className="vault-glass-strong w-full sm:max-w-sm rounded-t-3xl sm:rounded-2xl p-5 safe-bottom animate-fade-in-up"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="w-10 h-1 rounded-full mx-auto mb-4 sm:hidden" style={{ backgroundColor: 'var(--border-strong)' }} />
+            <div
+              className="w-10 h-1 rounded-full mx-auto mb-4 sm:hidden"
+              style={{ backgroundColor: 'var(--border-strong)' }}
+            />
             <div className="flex items-start justify-between gap-3 mb-4">
               <div className="min-w-0">
                 <div className="text-sm font-semibold truncate">{actionSheetItem.meta.name}</div>
@@ -1120,6 +1630,21 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                 onClick={() => {
                   const target = actionSheetItem;
                   setActionSheetItem(null);
+                  setSelectionMode(true);
+                  toggleItemSelection(target.id);
+                }}
+                className="w-full flex items-center gap-3 px-4 py-3 rounded-xl cursor-pointer text-left font-medium"
+                style={{ backgroundColor: 'var(--bg-subtle)' }}
+              >
+                <CheckSquare className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                Selecionar vários arquivos
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionSheetItem;
+                  setActionSheetItem(null);
                   void downloadDecryptedItem(target);
                 }}
                 className="w-full flex items-center gap-3 px-4 py-3 rounded-xl cursor-pointer text-left font-medium"
@@ -1131,7 +1656,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
 
               <button
                 type="button"
-                onClick={() => openMoveModal(actionSheetItem)}
+                onClick={() => openMoveModal([actionSheetItem])}
                 className="w-full flex items-center gap-3 px-4 py-3 rounded-xl cursor-pointer text-left font-medium"
                 style={{ backgroundColor: 'var(--bg-subtle)' }}
               >
@@ -1151,7 +1676,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
 
               <button
                 type="button"
-                onClick={() => void handleDeleteItem(actionSheetItem)}
+                onClick={() => void handleDeleteItems([actionSheetItem])}
                 className="w-full flex items-center gap-3 px-4 py-3 rounded-xl cursor-pointer text-left font-semibold"
                 style={{ backgroundColor: 'var(--danger-soft)', color: 'var(--danger)' }}
               >
@@ -1163,8 +1688,8 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
         </div>
       )}
 
-      {/* Move Item Modal */}
-      {moveTargetItem && (
+      {/* Move Single or Multiple Items Modal */}
+      {moveTargetItems.length > 0 && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-4"
           style={{ backgroundColor: 'rgba(0,0,0,0.68)', backdropFilter: 'blur(6px)' }}
@@ -1173,10 +1698,14 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
         >
           <div className="vault-glass-strong rounded-t-3xl sm:rounded-2xl max-w-md w-full p-6 safe-bottom animate-fade-in-up">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-sm font-semibold">Mover arquivo</h2>
+              <h2 className="text-sm font-semibold">
+                {moveTargetItems.length === 1
+                  ? 'Mover arquivo'
+                  : `Mover ${moveTargetItems.length} arquivos`}
+              </h2>
               <button
                 type="button"
-                onClick={() => setMoveTargetItem(null)}
+                onClick={() => setMoveTargetItems([])}
                 className="p-1.5 cursor-pointer"
                 style={{ color: 'var(--text-muted)' }}
                 aria-label="Fechar"
@@ -1185,7 +1714,15 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               </button>
             </div>
             <p className="text-xs mb-3 truncate" style={{ color: 'var(--text-secondary)' }}>
-              Item: <strong>{moveTargetItem.meta.name}</strong>
+              {moveTargetItems.length === 1 ? (
+                <>
+                  Item: <strong>{moveTargetItems[0].meta.name}</strong>
+                </>
+              ) : (
+                <>
+                  Selecionados: <strong>{moveTargetItems.length} itens</strong>
+                </>
+              )}
             </p>
             <p
               className="text-[11px] mb-4 rounded-xl p-3 leading-relaxed"
@@ -1196,7 +1733,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
               }}
             >
               Ao mover entre o cofre principal e uma pasta com senha individual (que deve estar
-              desbloqueada), o MyVault re-criptografa o blob e a miniatura com a chave isolada de
+              desbloqueada), o MyVault re-criptografa os blobs e miniaturas com a chave isolada de
               destino automaticamente.
             </p>
 
@@ -1210,6 +1747,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             )}
 
             <select
+              id="move-items-destination-select"
               value={moveDestinationId}
               onChange={(e) => setMoveDestinationId(e.target.value)}
               className="w-full rounded-xl px-3.5 py-2.5 text-sm outline-none mb-5"
@@ -1234,7 +1772,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setMoveTargetItem(null)}
+                onClick={() => setMoveTargetItems([])}
                 className="px-4 py-2.5 sm:py-2 rounded-xl text-xs font-medium cursor-pointer"
                 style={{
                   backgroundColor: 'var(--bg-subtle)',
@@ -1245,13 +1783,18 @@ export const FileBrowser: React.FC<FileBrowserProps> = ({
                 Cancelar
               </button>
               <button
+                id="move-items-confirm-btn"
                 type="button"
                 disabled={moveBusy}
-                onClick={() => void confirmMoveItem()}
+                onClick={() => void confirmMoveItems()}
                 className="px-4 py-2.5 sm:py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-60"
                 style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-contrast)' }}
               >
-                {moveBusy ? 'Re-criptografando...' : 'Mover arquivo'}
+                {moveBusy
+                  ? 'Re-criptografando...'
+                  : moveTargetItems.length === 1
+                    ? 'Mover arquivo'
+                    : `Mover ${moveTargetItems.length} arquivos`}
               </button>
             </div>
           </div>

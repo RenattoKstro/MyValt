@@ -122,8 +122,11 @@ interface VaultContextValue {
   uploadFiles: (files: FileList | File[], folderId: string | null) => Promise<void>;
   renameItem: (itemId: string, newName: string) => Promise<void>;
   moveItem: (itemId: string, targetFolderId: string | null) => Promise<void>;
+  moveItems: (itemIds: string[], targetFolderId: string | null) => Promise<number>;
   deleteItem: (itemId: string) => Promise<void>;
+  deleteItems: (itemIds: string[]) => Promise<number>;
   downloadDecryptedItem: (item: DecryptedVaultItem) => Promise<void>;
+  downloadDecryptedItems: (items: DecryptedVaultItem[]) => Promise<void>;
 
   // Backup, Integridade, Cache e Master Password
   refreshQuota: () => Promise<void>;
@@ -788,41 +791,115 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [engine, bump, addLog]
   );
 
-  const moveItem = useCallback(
-    async (itemId: string, targetFolderId: string | null) => {
+  const moveItems = useCallback(
+    async (itemIds: string[], targetFolderId: string | null) => {
+      const uniqueIds = Array.from(new Set(itemIds));
+      if (uniqueIds.length === 0) return 0;
+
       const opId = generateId();
+      const targetName =
+        targetFolderId === null
+          ? 'Raiz do cofre'
+          : engine.getFolderById(targetFolderId)?.name ?? 'pasta';
+
       upsertOperation({
         id: opId,
         kind: 'move',
-        label: 'Movendo arquivo entre pastas',
+        label:
+          uniqueIds.length === 1
+            ? `Movendo arquivo para ${targetName}`
+            : `Movendo ${uniqueIds.length} arquivos para ${targetName}`,
         stage: 'Verificando chaves e re-criptografando se necessário',
-        progress: 40,
+        progress: 12,
         status: 'processing',
         startedAt: Date.now(),
       });
       try {
-        await engine.moveItem(itemId, targetFolderId);
-        patchOperation(opId, { status: 'done', stage: 'Movido com segurança', progress: 100 });
+        const moved = await engine.moveItems(uniqueIds, targetFolderId, (cur, total, name) => {
+          const pct = Math.min(94, Math.round((cur / Math.max(1, total)) * 90));
+          patchOperation(opId, {
+            stage: `Processando ${cur}/${total}: ${name}`,
+            progress: Math.max(15, pct),
+          });
+        });
+        patchOperation(opId, {
+          status: 'done',
+          stage: moved > 0 ? `${moved} arquivo(s) movido(s)` : 'Arquivos já estavam no destino',
+          progress: 100,
+        });
         bump();
-        addLog('success', 'Arquivo movido (re-criptografia automática aplicada quando necessário).');
+        if (moved > 0) {
+          addLog('success', `${moved} arquivo(s) movido(s) para "${targetName}".`);
+        }
+        return moved;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         patchOperation(opId, { status: 'error', stage: 'Falha ao mover', error: msg });
-        addLog('error', 'Erro ao mover arquivo', msg);
+        addLog('error', 'Erro ao mover arquivo(s)', msg);
         throw err;
       }
     },
     [engine, upsertOperation, patchOperation, bump, addLog]
   );
 
+  const moveItem = useCallback(
+    async (itemId: string, targetFolderId: string | null) => {
+      await moveItems([itemId], targetFolderId);
+    },
+    [moveItems]
+  );
+
+  const deleteItems = useCallback(
+    async (itemIds: string[]) => {
+      const uniqueIds = Array.from(new Set(itemIds));
+      if (uniqueIds.length === 0) return 0;
+
+      const opId = generateId();
+      upsertOperation({
+        id: opId,
+        kind: 'move',
+        label:
+          uniqueIds.length === 1
+            ? 'Excluindo arquivo'
+            : `Excluindo ${uniqueIds.length} arquivos`,
+        stage: 'Removendo blobs criptografados...',
+        progress: 15,
+        status: 'processing',
+        startedAt: Date.now(),
+      });
+
+      try {
+        const count = await engine.deleteItems(uniqueIds, (cur, total, name) => {
+          const pct = Math.min(94, Math.round((cur / Math.max(1, total)) * 90));
+          patchOperation(opId, {
+            stage: `Removendo ${cur}/${total}: ${name}`,
+            progress: Math.max(18, pct),
+          });
+        });
+        patchOperation(opId, {
+          status: 'done',
+          stage: `${count} arquivo(s) excluído(s)`,
+          progress: 100,
+        });
+        bump();
+        await refreshQuota();
+        addLog('warn', `${count} arquivo(s) criptografado(s) removido(s) permanentemente.`);
+        return count;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        patchOperation(opId, { status: 'error', stage: 'Falha ao excluir', error: msg });
+        addLog('error', 'Erro ao excluir arquivo(s)', msg);
+        throw err;
+      }
+    },
+    [engine, upsertOperation, patchOperation, bump, refreshQuota, addLog]
+  );
+
   const deleteItem = useCallback(
     async (itemId: string) => {
-      await engine.deleteItem(itemId);
-      bump();
-      await refreshQuota();
-      addLog('warn', 'Arquivo criptografado removido permanentemente do armazenamento.');
+      await deleteItems([itemId]);
     },
-    [engine, bump, refreshQuota, addLog]
+    [deleteItems]
   );
 
   const downloadDecryptedItem = useCallback(
@@ -1115,8 +1192,15 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     uploadFiles,
     renameItem,
     moveItem,
+    moveItems,
     deleteItem,
+    deleteItems,
     downloadDecryptedItem,
+    downloadDecryptedItems: async (batch: DecryptedVaultItem[]) => {
+      for (const it of batch) {
+        await downloadDecryptedItem(it);
+      }
+    },
     refreshQuota,
     runIntegrityCheck,
     cleanupOrphans,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryStorageAdapter } from '../../storage/storageAdapter';
+import { canMoveFolderTo } from '../../utils/dnd';
 import { BackupVerificationError } from '../backupService';
 import { VaultEngine } from '../vaultEngine';
 
@@ -248,5 +249,45 @@ describe('VaultEngine — Zero-Knowledge, Cofre Aninhado, Rotação com Rollback
     await pcEngine.syncFromRemote();
     const pcIds = new Set(pcEngine.getAccessibleItems('ALL').map((i) => i.id));
     expect(pcIds).toEqual(new Set([foto1.id, foto2.id, foto3.id, foto4.id]));
+  });
+
+  it('move e exclui vários arquivos em lote com 1 gravação de manifesto e valida ciclos ao arrastar pastas', async () => {
+    const storage = new InMemoryStorageAdapter();
+    const engine = new VaultEngine(storage);
+
+    await engine.createVault('BatchAndDnd!2026', FAST_ITERATIONS);
+    const folderA = await engine.createFolder({ name: 'Pasta A' });
+    const folderB = await engine.createFolder({ name: 'Pasta B', parentId: folderA.id });
+    const protectedC = await engine.createFolder({ name: 'Cofre C', password: 'PinC#99' });
+
+    // Valida regras de Drag & Drop de pastas (evita ciclo A -> B e auto-drop A -> A)
+    const folders = engine.getFolders();
+    expect(canMoveFolderTo(folders, folderA.id, folderA.id)).toBe(false);
+    expect(canMoveFolderTo(folders, folderA.id, folderB.id)).toBe(false);
+    expect(canMoveFolderTo(folders, folderB.id, null)).toBe(true);
+    expect(canMoveFolderTo(folders, folderA.id, protectedC.id)).toBe(true);
+
+    // Move Pasta B para a raiz via moveFolder
+    await engine.moveFolder(folderB.id, null);
+    expect(engine.getFolderById(folderB.id)?.parentId).toBeNull();
+
+    // Envia 3 arquivos na raiz e move 2 em lote para a pasta protegida Cofre C
+    const f1 = await engine.uploadFile(makeFile('1.txt', 'um'), null, NO_THUMB_SETTINGS);
+    const f2 = await engine.uploadFile(makeFile('2.txt', 'dois'), null, NO_THUMB_SETTINGS);
+    const f3 = await engine.uploadFile(makeFile('3.txt', 'tres'), null, NO_THUMB_SETTINGS);
+
+    const versionBeforeMove = engine.getHeader()!.manifestVersion;
+    const moved = await engine.moveItems([f1.id, f2.id], protectedC.id);
+    expect(moved).toBe(2);
+    // Apenas 1 incremento de versão do manifesto para mover o lote inteiro!
+    expect(engine.getHeader()!.manifestVersion).toBe(versionBeforeMove + 1);
+    expect(engine.getAccessibleItems(protectedC.id)).toHaveLength(2);
+    expect(engine.getAccessibleItems(null).map((i) => i.id)).toEqual([f3.id]);
+
+    // Exclui os 2 arquivos da pasta protegida em lote
+    const deleted = await engine.deleteItems([f1.id, f2.id]);
+    expect(deleted).toBe(2);
+    expect(engine.getAccessibleItems(protectedC.id)).toHaveLength(0);
+    expect((await engine.checkIntegrity()).healthy).toBe(true);
   });
 });

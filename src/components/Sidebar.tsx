@@ -20,6 +20,13 @@ import {
 } from 'lucide-react';
 import { useVault } from '../store/VaultContext';
 import type { VaultFolder } from '../types/vault';
+import {
+  canMoveFolderTo,
+  getDraggedFolderId,
+  getDraggedItemIds,
+  isInternalVaultDrag,
+  setDraggedFolder,
+} from '../utils/dnd';
 import { formatBytes } from '../utils/format';
 import type { FolderModalMode } from './FolderModal';
 
@@ -43,15 +50,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
     folders,
     unlockedFolderIds,
     lockFolder,
+    moveFolder,
+    moveItems,
     deleteFolder,
     lockVault,
     quota,
     storageLabel,
     account,
+    addLog,
   } = useVault();
 
   const [hoveredFolderId, setHoveredFolderId] = useState<string | null>(null);
+  const [draggingFolderId, setDraggingFolderId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | 'ROOT' | null>(null);
+  const [dropNotice, setDropNotice] = useState<string | null>(null);
+
   const unlockedSet = new Set(unlockedFolderIds);
+
+  const flashNotice = (msg: string) => {
+    setDropNotice(msg);
+    window.setTimeout(() => setDropNotice(null), 3200);
+  };
 
   const handleDeleteFolder = async (folder: VaultFolder) => {
     const count = engine.getFolderItemCount(folder.id);
@@ -64,6 +83,47 @@ export const Sidebar: React.FC<SidebarProps> = ({
     await deleteFolder(folder.id);
   };
 
+  const handleDropOnTarget = async (
+    e: React.DragEvent,
+    targetFolderId: string | null
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDropTargetId(null);
+    setDraggingFolderId(null);
+
+    const draggedFolder = getDraggedFolderId(e.dataTransfer);
+    if (draggedFolder) {
+      if (!canMoveFolderTo(folders, draggedFolder, targetFolderId)) {
+        flashNotice('Movimentação inválida (mesma pasta ou ciclo).');
+        return;
+      }
+      try {
+        await moveFolder(draggedFolder, targetFolderId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao mover pasta.';
+        flashNotice(msg);
+        addLog('error', 'Erro ao mover pasta via arrastar e soltar', msg);
+      }
+      return;
+    }
+
+    const draggedItems = getDraggedItemIds(e.dataTransfer);
+    if (draggedItems.length > 0) {
+      if (targetFolderId && engine.isFolderLocked(targetFolderId)) {
+        const target = folders.find((f) => f.id === targetFolderId);
+        flashNotice(`Desbloqueie "${target?.name ?? 'a pasta'}" antes de soltar arquivos nela.`);
+        return;
+      }
+      try {
+        await moveItems(draggedItems, targetFolderId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao mover arquivos.';
+        flashNotice(msg);
+      }
+    }
+  };
+
   const renderFolderTree = (parentId: string | null, depth = 0): React.ReactNode => {
     const children = folders
       .filter((f) => f.parentId === parentId)
@@ -74,17 +134,57 @@ export const Sidebar: React.FC<SidebarProps> = ({
       const isProtected = folder.isProtected;
       const isUnlocked = !isProtected || unlockedSet.has(folder.id);
       const count = engine.getFolderItemCount(folder.id);
-      const showActions = hoveredFolderId === folder.id && !collapsed;
+      const showActions = hoveredFolderId === folder.id && !collapsed && !draggingFolderId;
+      const isDropOver = dropTargetId === folder.id;
+      const isInvalidFolderDrop =
+        draggingFolderId !== null && !canMoveFolderTo(folders, draggingFolderId, folder.id);
 
       return (
         <div key={folder.id}>
           <div
+            data-folder-id={folder.id}
+            draggable
+            onDragStart={(e) => {
+              setDraggedFolder(e.dataTransfer, folder.id);
+              setDraggingFolderId(folder.id);
+            }}
+            onDragEnd={() => {
+              setDraggingFolderId(null);
+              setDropTargetId(null);
+            }}
+            onDragOver={(e) => {
+              if (!isInternalVaultDrag(e.dataTransfer)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = isInvalidFolderDrop ? 'none' : 'move';
+              if (dropTargetId !== folder.id) setDropTargetId(folder.id);
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+              if (dropTargetId === folder.id) setDropTargetId(null);
+            }}
+            onDrop={(e) => void handleDropOnTarget(e, folder.id)}
             onMouseEnter={() => setHoveredFolderId(folder.id)}
             onMouseLeave={() => setHoveredFolderId(null)}
-            className="group relative flex items-center rounded-xl transition-colors"
+            className={`group relative flex items-center rounded-xl transition-all ${
+              draggingFolderId === folder.id ? 'opacity-45' : ''
+            }`}
             style={{
               paddingLeft: collapsed ? 0 : `${10 + depth * 14}px`,
-              backgroundColor: isSelected ? 'var(--accent-soft)' : 'transparent',
+              backgroundColor: isDropOver
+                ? isInvalidFolderDrop || (!draggingFolderId && !isUnlocked)
+                  ? 'var(--warn-soft)'
+                  : 'var(--accent-soft)'
+                : isSelected
+                  ? 'var(--accent-soft)'
+                  : 'transparent',
+              outline: isDropOver
+                ? `1.5px dashed ${
+                    isInvalidFolderDrop || (!draggingFolderId && !isUnlocked)
+                      ? 'var(--warn)'
+                      : 'var(--accent)'
+                  }`
+                : 'none',
             }}
           >
             <button
@@ -95,9 +195,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }}
               title={
                 folder.name +
-                (isProtected ? (isUnlocked ? ' (Desbloqueada)' : ' (Trancada)') : '')
+                (isProtected ? (isUnlocked ? ' (Desbloqueada)' : ' (Trancada)') : '') +
+                ' — arraste para mover'
               }
-              className={`flex-1 flex items-center gap-2.5 py-2 pr-2 text-left cursor-pointer min-w-0 ${
+              className={`flex-1 flex items-center gap-2.5 py-2 pr-2 text-left cursor-grab active:cursor-grabbing min-w-0 ${
                 collapsed ? 'justify-center px-2' : ''
               }`}
               style={{
@@ -305,6 +406,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {!collapsed && <span>Todos os arquivos</span>}
         </button>
 
+        {/* Root folder is also a Drag & Drop target for moving folders/files back to root */}
         <button
           id="nav-root-folder"
           type="button"
@@ -312,20 +414,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
             setSection('vault');
             setSelectedFolderId(null);
           }}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+          onDragOver={(e) => {
+            if (!isInternalVaultDrag(e.dataTransfer)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            if (dropTargetId !== 'ROOT') setDropTargetId('ROOT');
+          }}
+          onDragLeave={() => {
+            if (dropTargetId === 'ROOT') setDropTargetId(null);
+          }}
+          onDrop={(e) => void handleDropOnTarget(e, null)}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer transition-all ${
             collapsed ? 'justify-center px-0' : ''
           }`}
           style={{
             backgroundColor:
-              section === 'vault' && selectedFolderId === null
+              dropTargetId === 'ROOT'
                 ? 'var(--accent-soft)'
-                : 'transparent',
+                : section === 'vault' && selectedFolderId === null
+                  ? 'var(--accent-soft)'
+                  : 'transparent',
             color:
               section === 'vault' && selectedFolderId === null
                 ? 'var(--accent)'
                 : 'var(--text-primary)',
+            outline: dropTargetId === 'ROOT' ? '1.5px dashed var(--accent)' : 'none',
           }}
-          title="Raiz do cofre"
+          title="Raiz do cofre (solte pastas ou arquivos aqui para mover para a raiz)"
         >
           <Home className="w-4 h-4 shrink-0" />
           {!collapsed && (
@@ -415,12 +530,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
 
+        {dropNotice && !collapsed && (
+          <div
+            className="mb-2 rounded-lg px-2.5 py-1.5 text-[11px] leading-snug"
+            style={{
+              backgroundColor: 'var(--warn-soft)',
+              border: '1px solid var(--warn)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            {dropNotice}
+          </div>
+        )}
+
         {folders.length === 0 && !collapsed ? (
           <p className="text-[11px] px-1.5 py-2 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
             Crie pastas para organizar arquivos ou criar cofres aninhados com senha própria.
           </p>
         ) : (
-          <div className="space-y-0.5">{renderFolderTree(null, 0)}</div>
+          <>
+            <div className="space-y-0.5">{renderFolderTree(null, 0)}</div>
+            {!collapsed && folders.length > 1 && (
+              <p
+                className="mt-2.5 px-1.5 text-[10px] leading-relaxed"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                Dica: arraste pastas ou arquivos sobre outra pasta (ou sobre Raiz) para mover.
+              </p>
+            )}
+          </>
         )}
       </div>
 
@@ -440,7 +578,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span className="truncate">{account?.name ?? storageLabel}</span>
               </span>
             </div>
-            <div className="flex items-center justify-between text-[11px] font-mono-tech" style={{ color: 'var(--text-muted)' }}>
+            <div
+              className="flex items-center justify-between text-[11px] font-mono-tech"
+              style={{ color: 'var(--text-muted)' }}
+            >
               <span>Cofre: {formatBytes(quota?.vaultUsedBytes ?? 0)}</span>
               {engine.getHeader() ? (
                 <span title={`Vault ID: ${engine.getHeader()!.vaultId}`}>
@@ -468,7 +609,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           id="sidebar-lock-now-btn"
           type="button"
           onClick={() => lockVault('bloqueio manual')}
-          className={`w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors`}
+          className="w-full py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors"
           style={{
             backgroundColor: 'var(--danger-soft)',
             border: '1px solid var(--border-subtle)',

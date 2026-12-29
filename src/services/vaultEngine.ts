@@ -985,28 +985,57 @@ export class VaultEngine {
    * re-criptografa o blob, a miniatura e os metadados automaticamente com a nova chave!
    */
   public async moveItem(itemId: string, targetFolderId: string | null): Promise<void> {
+    await this.moveItems([itemId], targetFolderId);
+  }
+
+  /**
+   * Move vários arquivos em lote para uma pasta de destino, persistindo o manifesto
+   * criptografado uma única vez ao final da operação para máxima performance no Google Drive.
+   */
+  public async moveItems(
+    itemIds: string[],
+    targetFolderId: string | null,
+    onProgress?: (current: number, total: number, label: string) => void
+  ): Promise<number> {
     if (!this.manifest) throw new Error('Cofre bloqueado.');
-    const rec = this.manifest.items.find((it) => it.id === itemId);
-    if (!rec) throw new Error('Item não encontrado.');
-    if (rec.folderId === targetFolderId) return;
+    const uniqueIds = Array.from(new Set(itemIds));
+    if (uniqueIds.length === 0) return 0;
 
-    const sourceFolder = this.getFolderById(rec.folderId);
     const targetFolder = this.getFolderById(targetFolderId);
-    const sourceProtected = Boolean(sourceFolder?.isProtected);
     const targetProtected = Boolean(targetFolder?.isProtected);
-
-    const sourceKey = this.keyManager.resolveKeyForFolder(rec.folderId, sourceProtected);
+    if (this.findLockedFolderInChain(targetFolderId) !== null) {
+      throw new Error('A pasta de destino está trancada. Desbloqueie-a antes de mover arquivos para ela.');
+    }
     const targetKey = this.keyManager.resolveKeyForFolder(targetFolderId, targetProtected);
 
-    const needsRekey = sourceProtected || targetProtected;
-    if (needsRekey && sourceKey !== targetKey) {
-      await this.reencryptSingleItem(rec, sourceKey, targetKey, targetProtected, targetFolderId);
+    let movedCount = 0;
+    for (let i = 0; i < uniqueIds.length; i++) {
+      const itemId = uniqueIds[i];
+      const rec = this.manifest.items.find((it) => it.id === itemId);
+      if (!rec || rec.folderId === targetFolderId) continue;
+
+      const label = this.unlockedFolderItemMeta.get(rec.id)?.name ?? rec.meta?.name ?? rec.blobFileName;
+      onProgress?.(i + 1, uniqueIds.length, label);
+
+      const sourceFolder = this.getFolderById(rec.folderId);
+      const sourceProtected = Boolean(sourceFolder?.isProtected);
+      const sourceKey = this.keyManager.resolveKeyForFolder(rec.folderId, sourceProtected);
+
+      const needsRekey = sourceProtected || targetProtected;
+      if (needsRekey && sourceKey !== targetKey) {
+        await this.reencryptSingleItem(rec, sourceKey, targetKey, targetProtected, targetFolderId);
+      }
+
+      rec.folderId = targetFolderId;
+      rec.updatedAt = new Date().toISOString();
+      this.cache.evictItem(rec.id);
+      movedCount++;
     }
 
-    rec.folderId = targetFolderId;
-    rec.updatedAt = new Date().toISOString();
-    this.cache.evictItem(rec.id);
-    await this.persistManifestAndHeader();
+    if (movedCount > 0) {
+      await this.persistManifestAndHeader();
+    }
+    return movedCount;
   }
 
   private async reencryptSingleItem(
@@ -1058,18 +1087,40 @@ export class VaultEngine {
   }
 
   public async deleteItem(itemId: string): Promise<void> {
-    if (!this.manifest) throw new Error('Cofre bloqueado.');
-    const index = this.manifest.items.findIndex((it) => it.id === itemId);
-    if (index === -1) return;
+    await this.deleteItems([itemId]);
+  }
 
-    const [rec] = this.manifest.items.splice(index, 1);
-    await this.adapter.deleteFile(rec.blobFileName);
-    if (rec.thumbFileName) {
-      await this.adapter.deleteFile(rec.thumbFileName);
+  /**
+   * Exclui vários arquivos em lote, removendo seus blobs/miniaturas e salvando o manifesto
+   * uma única vez ao final.
+   */
+  public async deleteItems(
+    itemIds: string[],
+    onProgress?: (current: number, total: number, label: string) => void
+  ): Promise<number> {
+    if (!this.manifest) throw new Error('Cofre bloqueado.');
+    const targetSet = new Set(itemIds);
+    const toRemove = this.manifest.items.filter((it) => targetSet.has(it.id));
+    if (toRemove.length === 0) return 0;
+
+    const deletedIds = new Set<string>();
+    for (let i = 0; i < toRemove.length; i++) {
+      const rec = toRemove[i];
+      const label = this.unlockedFolderItemMeta.get(rec.id)?.name ?? rec.meta?.name ?? rec.blobFileName;
+      onProgress?.(i + 1, toRemove.length, label);
+
+      await this.adapter.deleteFile(rec.blobFileName);
+      if (rec.thumbFileName) {
+        await this.adapter.deleteFile(rec.thumbFileName);
+      }
+      this.cache.evictItem(rec.id);
+      this.unlockedFolderItemMeta.delete(rec.id);
+      deletedIds.add(rec.id);
     }
-    this.cache.evictItem(rec.id);
-    this.unlockedFolderItemMeta.delete(rec.id);
-    await this.persistManifestAndHeader({ deletedItemIds: new Set([rec.id]) });
+
+    this.manifest.items = this.manifest.items.filter((it) => !deletedIds.has(it.id));
+    await this.persistManifestAndHeader({ deletedItemIds: deletedIds });
+    return deletedIds.size;
   }
 
   // ---------------------------------------------------------------------------
