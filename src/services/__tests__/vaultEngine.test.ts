@@ -290,4 +290,68 @@ describe('VaultEngine — Zero-Knowledge, Cofre Aninhado, Rotação com Rollback
     expect(engine.getAccessibleItems(protectedC.id)).toHaveLength(0);
     expect((await engine.checkIntegrity()).healthy).toBe(true);
   });
+
+  it('abre modo chamariz (App de Notas) com PIN Falso sem carregar chaves reais e persiste notas cifradas', async () => {
+    const storage = new InMemoryStorageAdapter();
+    const engine = new VaultEngine(storage);
+
+    await engine.createVault('MasterReal!2026', FAST_ITERATIONS);
+    const realFile = await engine.uploadFile(
+      makeFile('contrato-real.txt', 'CONTEUDO_CONFIDENCIAL_REAL'),
+      null,
+      NO_THUMB_SETTINGS
+    );
+
+    // Rejeita PIN Falso igual à Master Password real
+    await expect(engine.configureDecoyPin('MasterReal!2026')).rejects.toThrow(/igual/i);
+
+    // Configura PIN Falso 4321
+    await engine.configureDecoyPin('4321');
+    expect(engine.hasDecoyPin()).toBe(true);
+
+    // Garante que o PIN Falso e o texto das notas NÃO estão em texto puro no cabeçalho salvo
+    const rawHeaderBytes = await storage.readFile('myvault.header.json');
+    const rawHeaderText = new TextDecoder().decode(rawHeaderBytes!);
+    expect(rawHeaderText).not.toContain('4321');
+    expect(rawHeaderText).not.toContain('Lista de compras');
+
+    // Bloqueia e entra com o PIN Falso
+    engine.lock();
+    const mode = await engine.unlockOrEnterDecoy('4321');
+    expect(mode).toBe('decoy');
+    // Chave real do cofre NÃO pode estar carregada na memória!
+    expect(engine.isUnlocked).toBe(false);
+    expect(engine.keyManager.isUnlocked).toBe(false);
+    expect(engine.getAccessibleItems('ALL')).toHaveLength(0);
+
+    // Notas padrão carregadas e editáveis
+    const notes = engine.getDecoyNotes();
+    expect(notes.length).toBeGreaterThanOrEqual(3);
+    const addedNote = {
+      id: 'nota-teste-1',
+      title: 'Receita de bolo',
+      content: 'Farinha, ovos e açúcar',
+      tag: 'Pessoal' as const,
+      pinned: true,
+      updatedAt: new Date().toISOString(),
+    };
+    await engine.saveDecoyNotes([addedNote, ...notes]);
+
+    // Trava e reabre com o PIN Falso -> nota nova persistiu!
+    engine.lock();
+    expect(await engine.unlockOrEnterDecoy('4321')).toBe('decoy');
+    expect(engine.getDecoyNotes()[0].title).toBe('Receita de bolo');
+
+    // Trava e abre com a Master Password real -> arquivos reais 100% intactos
+    engine.lock();
+    expect(await engine.unlockOrEnterDecoy('MasterReal!2026')).toBe('vault');
+    expect(engine.isUnlocked).toBe(true);
+    expect(engine.getAccessibleItems('ALL').map((i) => i.id)).toEqual([realFile.id]);
+
+    // Desativa PIN Falso -> PIN antigo passa a ser rejeitado
+    await engine.disableDecoyPin();
+    expect(engine.hasDecoyPin()).toBe(false);
+    engine.lock();
+    await expect(engine.unlockOrEnterDecoy('4321')).rejects.toThrow();
+  });
 });

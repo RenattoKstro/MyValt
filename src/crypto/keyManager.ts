@@ -32,6 +32,7 @@ export const AAD = {
   folderItemMeta: (folderId: string, itemId: string) => `myvault:v1:folder-meta:${folderId}:${itemId}`,
   itemBlob: (itemId: string) => `myvault:v1:blob:${itemId}`,
   itemThumb: (itemId: string) => `myvault:v1:thumb:${itemId}`,
+  decoyPayload: (vaultId: string) => `myvault:v1:decoy:${vaultId}`,
 } as const;
 
 export interface CreatedVaultCryptoBundle {

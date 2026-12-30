@@ -13,6 +13,7 @@ import { LocalIndexedDbAdapter } from '../storage/localIndexedDbAdapter';
 import type { VaultStorageAdapter } from '../storage/storageAdapter';
 import {
   DEFAULT_SETTINGS,
+  type DecoyNote,
   type DecryptedVaultItem,
   type DriveStorageMode,
   type GoogleAccountInfo,
@@ -31,7 +32,7 @@ const SETTINGS_STORAGE_KEY = 'myvault_ui_settings_v1';
 const LEGACY_SETTINGS_STORAGE_KEY = 'myvalt_ui_settings_v1';
 
 export type AppSection = 'vault' | 'backup' | 'settings';
-export type ConnectionStage = 'disconnected' | 'connected-locked' | 'unlocked';
+export type ConnectionStage = 'disconnected' | 'connected-locked' | 'unlocked' | 'decoy';
 
 function loadSavedSettings(): VaultSettings {
   try {
@@ -69,6 +70,8 @@ interface VaultContextValue {
   storageLabel: string;
   account: GoogleAccountInfo | null;
   hasExistingVault: boolean;
+  hasDecoyPin: boolean;
+  decoyNotes: DecoyNote[];
   vaultHeader: VaultHeader | null;
   lastSyncedAt: string | null;
   lastBackupAt: string | null;
@@ -103,11 +106,14 @@ interface VaultContextValue {
   refreshVaultPresence: () => Promise<void>;
   syncVault: (options?: { silent?: boolean }) => Promise<{ updated: boolean; addedItems: number }>;
 
-  // Cofre (criar / desbloquear / recuperar / bloquear)
+  // Cofre (criar / desbloquear / recuperar / bloquear / PIN falso)
   createVault: (masterPassword: string) => Promise<string>;
   unlockVault: (masterPassword: string) => Promise<void>;
   recoverVault: (recoveryKey: string, newMasterPassword: string) => Promise<void>;
   lockVault: (reason?: string) => void;
+  configureDecoyPin: (decoyPin: string) => Promise<void>;
+  disableDecoyPin: () => Promise<void>;
+  saveDecoyNotes: (notes: DecoyNote[]) => Promise<void>;
 
   // Pastas
   createFolder: (name: string, parentId: string | null, password?: string) => Promise<VaultFolder>;
@@ -183,6 +189,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [folders, setFolders] = useState<VaultFolder[]>([]);
   const [items, setItems] = useState<DecryptedVaultItem[]>([]);
   const [unlockedFolderIds, setUnlockedFolderIds] = useState<string[]>([]);
+  const [decoyNotes, setDecoyNotes] = useState<DecoyNote[]>([]);
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [cacheUsedBytes, setCacheUsedBytes] = useState<number>(0);
@@ -191,6 +198,12 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [logs, setLogs] = useState<OperationLogEntry[]>([]);
   const abortControllersRef = useRef(new Map<string, AbortController>());
   const lastRemoteSyncAttemptRef = useRef<number>(0);
+
+  // Disfarça o título da aba do navegador quando o PIN Falso (App de Notas) está ativo
+  useEffect(() => {
+    document.title =
+      stage === 'decoy' ? 'Notas' : 'MyVault — Cofre Pessoal Zero-Knowledge';
+  }, [stage]);
 
   const bump = useCallback(
     (folderOverride?: string | null | 'ALL') => {
@@ -441,20 +454,27 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const lockVault = useCallback(
     (reason?: string) => {
-      if (!engine.isUnlocked && stage !== 'unlocked') return;
+      if (!engine.isUnlocked && !engine.isDecoyActive && stage !== 'unlocked' && stage !== 'decoy') {
+        return;
+      }
+      const wasDecoy = stage === 'decoy' || engine.isDecoyActive;
       engine.lock();
+      setDecoyNotes([]);
       setStage((prev) => (prev === 'disconnected' ? 'disconnected' : 'connected-locked'));
       selectedFolderIdRef.current = 'ALL';
       setSelectedFolderIdState('ALL');
       setSection('vault');
       bump('ALL');
-      addLog('info', reason ? `Cofre bloqueado: ${reason}` : 'Cofre bloqueado com segurança.');
+      if (!wasDecoy) {
+        addLog('info', reason ? `Cofre bloqueado: ${reason}` : 'Cofre bloqueado com segurança.');
+      }
     },
     [engine, stage, bump, addLog]
   );
 
   const disconnectStorage = useCallback(async () => {
     engine.lock();
+    setDecoyNotes([]);
     await engine.getAdapter().disconnect();
     setAccount(null);
     setQuota(null);
@@ -473,7 +493,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const lastActivityRef = useRef<number>(Date.now());
 
   useEffect(() => {
-    if (stage !== 'unlocked') return;
+    if (stage !== 'unlocked' && stage !== 'decoy') return;
 
     const markActive = () => {
       lastActivityRef.current = Date.now();
@@ -500,7 +520,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }, 5000);
 
     const triggerBackgroundSync = () => {
-      if (backendType !== 'google-drive') return;
+      if (stage !== 'unlocked' || backendType !== 'google-drive') return;
       if (Date.now() - lastRemoteSyncAttemptRef.current < 10_000) return;
       void syncVault({ silent: true }).catch(() => {});
     };
@@ -519,7 +539,12 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
         e.preventDefault();
         lockVault('atalho rápido Ctrl+Shift+L');
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'd') {
+      } else if (
+        stage === 'unlocked' &&
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === 'd'
+      ) {
         e.preventDefault();
         updateSettings({ discreteMode: !settings.discreteMode });
       }
@@ -545,7 +570,7 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   ]);
 
   // ---------------------------------------------------------------------------
-  // Ações de Cofre
+  // Ações de Cofre & PIN Falso (Chamariz)
   // ---------------------------------------------------------------------------
   const createVault = useCallback(
     async (masterPassword: string) => {
@@ -565,15 +590,50 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const unlockVault = useCallback(
     async (masterPassword: string) => {
-      await engine.unlock(masterPassword);
+      const mode = await engine.unlockOrEnterDecoy(masterPassword);
       setVaultHeader(engine.getHeader());
-      setStage('unlocked');
       lastActivityRef.current = Date.now();
+
+      if (mode === 'decoy') {
+        // Modo chamariz: não expõe nenhum dado do cofre real e abre o App de Notas
+        setDecoyNotes(engine.getDecoyNotes());
+        setStage('decoy');
+        return;
+      }
+
+      setDecoyNotes([]);
+      setStage('unlocked');
       bump();
       await refreshQuota();
       addLog('success', 'Cofre desbloqueado em memória.');
     },
     [engine, bump, refreshQuota, addLog]
+  );
+
+  const configureDecoyPin = useCallback(
+    async (decoyPin: string) => {
+      await engine.configureDecoyPin(decoyPin);
+      setVaultHeader(engine.getHeader());
+      bump();
+      addLog('success', 'PIN Falso (App de Notas chamariz) configurado com criptografia AES-256-GCM.');
+    },
+    [engine, bump, addLog]
+  );
+
+  const disableDecoyPin = useCallback(async () => {
+    await engine.disableDecoyPin();
+    setVaultHeader(engine.getHeader());
+    bump();
+    addLog('info', 'PIN Falso desativado.');
+  }, [engine, bump, addLog]);
+
+  const saveDecoyNotes = useCallback(
+    async (notes: DecoyNote[]) => {
+      setDecoyNotes(notes);
+      await engine.saveDecoyNotes(notes);
+      setVaultHeader(engine.getHeader());
+    },
+    [engine]
   );
 
   const recoverVault = useCallback(
@@ -1155,6 +1215,8 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     storageLabel,
     account,
     hasExistingVault,
+    hasDecoyPin: Boolean(vaultHeader?.decoy),
+    decoyNotes,
     vaultHeader,
     lastSyncedAt,
     lastBackupAt,
@@ -1182,6 +1244,9 @@ export const VaultProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     unlockVault,
     recoverVault,
     lockVault,
+    configureDecoyPin,
+    disableDecoyPin,
+    saveDecoyNotes,
     createFolder,
     renameFolder,
     moveFolder,

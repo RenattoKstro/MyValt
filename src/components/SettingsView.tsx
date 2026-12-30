@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   ShieldOff,
   Sparkles,
+  StickyNote,
   Sun,
   Timer,
   Trash2,
@@ -35,8 +36,11 @@ export const SettingsView: React.FC = () => {
     account,
     quota,
     cacheUsedBytes,
+    hasDecoyPin,
     clearMemoryCache,
     changeMasterPassword,
+    configureDecoyPin,
+    disableDecoyPin,
     connectGoogleDrive,
     connectLocalVault,
     disconnectStorage,
@@ -52,11 +56,74 @@ export const SettingsView: React.FC = () => {
   const [rotationProgress, setRotationProgress] = useState<PasswordRotationProgress | null>(null);
   const [pwFeedback, setPwFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
+  // Estado do PIN Falso (Chamariz -> App de Notas)
+  const [decoyPinInput, setDecoyPinInput] = useState('');
+  const [decoyPinConfirm, setDecoyPinConfirm] = useState('');
+  const [decoyBusy, setDecoyBusy] = useState(false);
+  const [decoyFeedback, setDecoyFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
   // Client ID edit
   const [clientIdDraft, setClientIdDraft] = useState(settings.googleClientId);
   const [driveFeedback, setDriveFeedback] = useState<string | null>(null);
 
   const newStrength = evaluateSecretStrength(newPw);
+
+  const handleSaveDecoyPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDecoyFeedback(null);
+
+    if (decoyPinInput.trim().length < 4) {
+      setDecoyFeedback({
+        kind: 'err',
+        text: 'Informe um PIN ou senha falsa de pelo menos 4 caracteres/dígitos.',
+      });
+      return;
+    }
+    if (decoyPinInput !== decoyPinConfirm) {
+      setDecoyFeedback({ kind: 'err', text: 'A confirmação do PIN Falso não coincide.' });
+      return;
+    }
+
+    setDecoyBusy(true);
+    try {
+      await configureDecoyPin(decoyPinInput);
+      setDecoyPinInput('');
+      setDecoyPinConfirm('');
+      setDecoyFeedback({
+        kind: 'ok',
+        text: 'PIN Falso ativado! Ao digitá-lo na tela de desbloqueio, o app abrirá o modo Notas sem expor nenhum arquivo real.',
+      });
+    } catch (err) {
+      setDecoyFeedback({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao configurar PIN Falso.',
+      });
+    } finally {
+      setDecoyBusy(false);
+    }
+  };
+
+  const handleDisableDecoyPin = async () => {
+    const ok = window.confirm(
+      'Desativar o PIN Falso e remover as notas do modo chamariz? Seu cofre real não será afetado.'
+    );
+    if (!ok) return;
+    setDecoyFeedback(null);
+    setDecoyBusy(true);
+    try {
+      await disableDecoyPin();
+      setDecoyFeedback({ kind: 'ok', text: 'PIN Falso desativado.' });
+    } catch (err) {
+      setDecoyFeedback({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Erro ao desativar PIN Falso.',
+      });
+    } finally {
+      setDecoyBusy(false);
+    }
+  };
 
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -269,6 +336,136 @@ export const SettingsView: React.FC = () => {
                 ? 'Re-criptografando cofre com segurança...'
                 : 'Alterar Master Password e Re-criptografar'}
             </button>
+          </form>
+        </section>
+
+        {/* 1.5. PIN Falso (Cofre Chamariz -> App de Notas) */}
+        <section className="vault-card rounded-2xl p-5 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+            <div className="flex items-center gap-3">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                style={{ backgroundColor: 'var(--warn-soft)' }}
+              >
+                <StickyNote className="w-4 h-4" style={{ color: 'var(--warn)' }} />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold">PIN Falso (App de Notas Chamariz)</h2>
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Ao digitar este PIN na tela de desbloqueio, abre um app de Notas funcional sem
+                  carregar nenhuma chave ou arquivo do cofre real.
+                </p>
+              </div>
+            </div>
+            <span
+              className="text-[11px] font-medium px-2.5 py-1 rounded-lg shrink-0"
+              style={{
+                backgroundColor: hasDecoyPin ? 'var(--safe-soft)' : 'var(--bg-subtle)',
+                color: hasDecoyPin ? 'var(--safe)' : 'var(--text-muted)',
+              }}
+            >
+              {hasDecoyPin ? 'Ativado' : 'Desativado'}
+            </span>
+          </div>
+
+          {decoyFeedback && (
+            <div
+              className="mb-4 rounded-xl px-3.5 py-2.5 text-xs"
+              style={{
+                backgroundColor:
+                  decoyFeedback.kind === 'ok' ? 'var(--safe-soft)' : 'var(--danger-soft)',
+                border: `1px solid ${
+                  decoyFeedback.kind === 'ok' ? 'var(--safe)' : 'var(--danger)'
+                }`,
+              }}
+            >
+              {decoyFeedback.text}
+            </div>
+          )}
+
+          <form onSubmit={handleSaveDecoyPin} className="space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="settings-decoy-pin"
+                  className="block text-[11px] font-medium mb-1"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  {hasDecoyPin ? 'Novo PIN Falso' : 'Definir PIN ou Senha Falsa'}
+                </label>
+                <input
+                  id="settings-decoy-pin"
+                  type="password"
+                  value={decoyPinInput}
+                  onChange={(e) => setDecoyPinInput(e.target.value)}
+                  placeholder="Ex.: 0000 ou senha alternativa (4+ caracteres)"
+                  className="w-full rounded-xl px-3 py-2 text-xs outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="settings-decoy-pin-confirm"
+                  className="block text-[11px] font-medium mb-1"
+                  style={{ color: 'var(--text-secondary)' }}
+                >
+                  Confirmar PIN Falso
+                </label>
+                <input
+                  id="settings-decoy-pin-confirm"
+                  type="password"
+                  value={decoyPinConfirm}
+                  onChange={(e) => setDecoyPinConfirm(e.target.value)}
+                  placeholder="Repita o PIN Falso"
+                  className="w-full rounded-xl px-3 py-2 text-xs outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                id="settings-save-decoy-pin-btn"
+                type="submit"
+                disabled={decoyBusy}
+                className="px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer disabled:opacity-60"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  color: 'var(--accent-contrast)',
+                }}
+              >
+                {decoyBusy
+                  ? 'Salvando...'
+                  : hasDecoyPin
+                    ? 'Atualizar PIN Falso'
+                    : 'Ativar PIN Falso'}
+              </button>
+
+              {hasDecoyPin && (
+                <button
+                  id="settings-disable-decoy-pin-btn"
+                  type="button"
+                  disabled={decoyBusy}
+                  onClick={() => void handleDisableDecoyPin()}
+                  className="px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer disabled:opacity-60"
+                  style={{
+                    backgroundColor: 'var(--danger-soft)',
+                    color: 'var(--danger)',
+                  }}
+                >
+                  Desativar PIN Falso
+                </button>
+              )}
+            </div>
           </form>
         </section>
 

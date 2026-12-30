@@ -21,6 +21,28 @@ export interface KdfParams {
   iterations: number;
 }
 
+export type DecoyNoteTag = 'Pessoal' | 'Trabalho' | 'Listas' | 'Ideias';
+
+export interface DecoyNote {
+  id: string;
+  title: string;
+  content: string;
+  tag: DecoyNoteTag;
+  pinned: boolean;
+  updatedAt: string;
+}
+
+export interface DecoyNotesPayload {
+  version: 1;
+  notes: DecoyNote[];
+}
+
+export interface DecoyConfig {
+  salt: string; // Base64 (16 bytes)
+  iterations: number;
+  encryptedPayload: string; // Base64 (envelope MVEC cifrado com chave derivada do PIN falso)
+}
+
 /**
  * Cabeçalho público (não-sensível) armazenado no Google Drive / IndexedDB.
  * Contém apenas salts aleatórios, parâmetros KDF e a Master Vault Key (MVK)
@@ -39,6 +61,8 @@ export interface VaultHeader {
   wrappedMvkByRecovery: string; // Base64 (envelope MVEC)
   manifestVersion: number;
   manifestChecksum: string; // SHA-256 hex do manifesto criptografado
+  /** Configuração criptografada opcional do PIN Falso (abre app de Notas chamariz) */
+  decoy?: DecoyConfig;
 }
 
 export interface FolderProtection {

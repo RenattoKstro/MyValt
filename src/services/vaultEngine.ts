@@ -8,19 +8,24 @@
 
 import {
   DEFAULT_PBKDF2_ITERATIONS,
+  SALT_BYTE_LENGTH,
   base64ToBytes,
   bytesToBase64,
   decryptBytes,
   decryptJson,
+  deriveKeyFromSecret,
   encryptBytes,
   encryptJson,
   generateId,
+  randomBytes,
   sha256Hex,
   toArrayBuffer,
 } from '../crypto/cryptoService';
 import { AAD, KeyManager } from '../crypto/keyManager';
 import type { VaultStorageAdapter } from '../storage/storageAdapter';
 import type {
+  DecoyNote,
+  DecoyNotesPayload,
   DecryptedVaultItem,
   IntegrityReport,
   PasswordRotationProgress,
@@ -45,6 +50,48 @@ export const MANIFEST_FILE_NAME = 'myvault.manifest.enc';
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+function createDefaultDecoyNotes(): DecoyNote[] {
+  const now = Date.now();
+  return [
+    {
+      id: generateId(),
+      title: 'Lista de compras',
+      content:
+        '- Café em grãos\n- Leite integral\n- Pão integral e queijo minas\n- Frutas (banana, maçã, abacate)\n- Azeite extra virgem\n- Detergente e esponja',
+      tag: 'Listas',
+      pinned: true,
+      updatedAt: new Date(now - 1000 * 60 * 45).toISOString(),
+    },
+    {
+      id: generateId(),
+      title: 'Lembretes da semana',
+      content:
+        '• Agendar revisão do carro até sexta-feira\n• Renovar assinatura da academia\n• Confirmar almoço de domingo com a família\n• Pagar boleto do condomínio dia 10',
+      tag: 'Pessoal',
+      pinned: false,
+      updatedAt: new Date(now - 1000 * 60 * 60 * 18).toISOString(),
+    },
+    {
+      id: generateId(),
+      title: 'Filmes e séries para ver',
+      content:
+        '1. Duna: Parte Dois\n2. Severance (2ª temporada)\n3. O Problema dos 3 Corpos\n4. Oppenheimer (rever)',
+      tag: 'Ideias',
+      pinned: false,
+      updatedAt: new Date(now - 1000 * 60 * 60 * 72).toISOString(),
+    },
+    {
+      id: generateId(),
+      title: 'Pauta rápida de trabalho',
+      content:
+        '- Revisar cronograma do próximo trimestre\n- Enviar relatório mensal na quinta\n- Organizar pasta de apresentações',
+      tag: 'Trabalho',
+      pinned: false,
+      updatedAt: new Date(now - 1000 * 60 * 60 * 120).toISOString(),
+    },
+  ];
+}
+
 export interface UploadProgressCallbacks {
   onStage?: (stage: string, progress: number) => void;
   signal?: AbortSignal;
@@ -58,6 +105,10 @@ export class VaultEngine {
   private header: VaultHeader | null = null;
   private manifest: VaultManifest | null = null;
   private lastSyncedAt: string | null = null;
+
+  /** Estado do modo chamariz (PIN Falso -> App de Notas), totalmente isolado do cofre real */
+  private decoyKey: CryptoKey | null = null;
+  private decoyNotes: DecoyNote[] = [];
 
   /**
    * Metadados descriptografados sob demanda para itens que pertencem a pastas protegidas
@@ -81,6 +132,14 @@ export class VaultEngine {
 
   public get isUnlocked(): boolean {
     return this.keyManager.isUnlocked && this.manifest !== null && this.header !== null;
+  }
+
+  public get isDecoyActive(): boolean {
+    return this.decoyKey !== null && !this.keyManager.isUnlocked;
+  }
+
+  public hasDecoyPin(): boolean {
+    return Boolean(this.header?.decoy);
   }
 
   public getHeader(): VaultHeader | null {
@@ -157,7 +216,152 @@ export class VaultEngine {
 
     await this.keyManager.unlockWithPassword(header, masterPassword);
     await this.loadAndDecryptManifest(header);
+    this.decoyKey = null;
+    this.decoyNotes = [];
     this.lastSyncedAt = new Date().toISOString();
+  }
+
+  /**
+   * Tenta abrir o cofre real com a senha/PIN informada. Se não corresponder à Master Password,
+   * verifica se corresponde ao PIN Falso (chamariz): nesse caso, NÃO carrega nenhuma chave real
+   * e abre o App de Notas falso com as notas criptografadas do modo chamariz.
+   */
+  public async unlockOrEnterDecoy(secret: string): Promise<'vault' | 'decoy'> {
+    this.adapter.clearCache?.();
+    const header = await this.fetchHeader();
+    if (!header) {
+      throw new Error('Nenhum cofre encontrado neste armazenamento.');
+    }
+
+    try {
+      await this.keyManager.unlockWithPassword(header, secret);
+      await this.loadAndDecryptManifest(header);
+      this.decoyKey = null;
+      this.decoyNotes = [];
+      this.lastSyncedAt = new Date().toISOString();
+      return 'vault';
+    } catch (realErr) {
+      if (!header.decoy) {
+        throw realErr;
+      }
+
+      // Garante que nenhuma chave do cofre real fique em memória
+      this.keyManager.lockAll();
+      this.cache.clear();
+      this.unlockedFolderItemMeta.clear();
+      this.manifest = null;
+
+      try {
+        const salt = base64ToBytes(header.decoy.salt);
+        const derivedDecoyKey = await deriveKeyFromSecret(secret, salt, header.decoy.iterations);
+        const payload = await decryptJson<DecoyNotesPayload>(
+          base64ToBytes(header.decoy.encryptedPayload),
+          derivedDecoyKey,
+          AAD.decoyPayload(header.vaultId)
+        );
+        this.header = header;
+        this.decoyKey = derivedDecoyKey;
+        this.decoyNotes = Array.isArray(payload.notes) ? payload.notes : createDefaultDecoyNotes();
+        return 'decoy';
+      } catch {
+        this.decoyKey = null;
+        this.decoyNotes = [];
+        throw new Error('Master Password ou PIN incorreto.');
+      }
+    }
+  }
+
+  /**
+   * Ativa ou altera o PIN Falso (chamariz). O PIN nunca é salvo em texto puro — apenas o
+   * salt e o pacote de notas cifrado com AES-256-GCM ficam no cabeçalho sincronizado.
+   */
+  public async configureDecoyPin(decoyPin: string): Promise<void> {
+    if (!this.isUnlocked || !this.header) {
+      throw new Error('Desbloqueie o cofre real para configurar o PIN Falso.');
+    }
+    const trimmed = decoyPin.trim();
+    if (trimmed.length < 4) {
+      throw new Error('O PIN Falso deve ter pelo menos 4 caracteres ou dígitos.');
+    }
+
+    const matchesMaster = await this.keyManager.verifyMasterPassword(this.header, decoyPin);
+    if (matchesMaster) {
+      throw new Error('O PIN Falso não pode ser igual à sua Master Password real.');
+    }
+
+    const salt = randomBytes(SALT_BYTE_LENGTH);
+    const iterations = this.header.kdf.iterations;
+    const derivedKey = await deriveKeyFromSecret(decoyPin, salt, iterations);
+
+    const payload: DecoyNotesPayload = {
+      version: 1,
+      notes: createDefaultDecoyNotes(),
+    };
+    const encrypted = await encryptJson(payload, derivedKey, AAD.decoyPayload(this.header.vaultId));
+
+    const nextHeader: VaultHeader = {
+      ...this.header,
+      updatedAt: new Date().toISOString(),
+      decoy: {
+        salt: bytesToBase64(salt),
+        iterations,
+        encryptedPayload: bytesToBase64(encrypted),
+      },
+    };
+
+    await this.writeHeader(nextHeader);
+    this.header = nextHeader;
+  }
+
+  /**
+   * Desativa o PIN Falso e remove o payload chamariz do cabeçalho.
+   */
+  public async disableDecoyPin(): Promise<void> {
+    if (!this.isUnlocked || !this.header) {
+      throw new Error('Cofre bloqueado.');
+    }
+    const nextHeader: VaultHeader = {
+      ...this.header,
+      updatedAt: new Date().toISOString(),
+    };
+    delete nextHeader.decoy;
+    await this.writeHeader(nextHeader);
+    this.header = nextHeader;
+  }
+
+  public getDecoyNotes(): DecoyNote[] {
+    return [...this.decoyNotes];
+  }
+
+  /**
+   * Salva alterações nas notas do modo chamariz (cifradas com a chave do PIN Falso),
+   * sem jamais acessar ou modificar o manifesto do cofre real.
+   */
+  public async saveDecoyNotes(notes: DecoyNote[]): Promise<void> {
+    if (!this.decoyKey || !this.header?.decoy) {
+      throw new Error('Sessão de notas não autenticada.');
+    }
+    const payload: DecoyNotesPayload = {
+      version: 1,
+      notes,
+    };
+    const encrypted = await encryptJson(
+      payload,
+      this.decoyKey,
+      AAD.decoyPayload(this.header.vaultId)
+    );
+
+    const nextHeader: VaultHeader = {
+      ...this.header,
+      updatedAt: new Date().toISOString(),
+      decoy: {
+        ...this.header.decoy,
+        encryptedPayload: bytesToBase64(encrypted),
+      },
+    };
+    await this.writeHeader(nextHeader);
+    this.header = nextHeader;
+    this.decoyNotes = [...notes];
   }
 
   /**
@@ -255,13 +459,15 @@ export class VaultEngine {
   }
 
   /**
-   * Bloqueia imediatamente o cofre: descarta MVK, FolderKeys, manifesto e revoga todas as Blob URLs.
+   * Bloqueia imediatamente o cofre: descarta MVK, FolderKeys, chave chamariz, manifesto e revoga todas as Blob URLs.
    */
   public lock(): void {
     this.keyManager.lockAll();
     this.cache.clear();
     this.unlockedFolderItemMeta.clear();
     this.manifest = null;
+    this.decoyKey = null;
+    this.decoyNotes = [];
   }
 
   private async readAndDecryptManifestWithHeader(header: VaultHeader): Promise<VaultManifest> {

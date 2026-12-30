@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { AuthScreen } from './components/AuthScreen';
 import { BackupView } from './components/BackupView';
+import { DecoyNotesApp } from './components/DecoyNotesApp';
 import { FileBrowser } from './components/FileBrowser';
 import { FileViewerModal } from './components/FileViewerModal';
 import { FolderModal, type FolderModalMode } from './components/FolderModal';
@@ -37,6 +38,10 @@ const MyVaultShell: React.FC = () => {
         <UploadQueuePanel />
       </>
     );
+  }
+
+  if (stage === 'decoy') {
+    return <DecoyNotesApp />;
   }
 
   return (
